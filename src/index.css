@@ -1,0 +1,58 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Chakra Petch", "Cairo", sans-serif;
+  --font-body: "Plus Jakarta Sans", "Cairo", sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: #050d1a;
+  font-family: var(--font-body);
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.rl-skew {
+  transform: skewX(-10deg);
+}
+
+.rl-unskew {
+  transform: skewX(10deg);
+}
+
+/* Crisp custom scrollbars for drawers */
+.rl-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.rl-scroll::-webkit-scrollbar-track {
+  background: rgba(8, 20, 42, 0.5);
+}
+
+.rl-scroll::-webkit-scrollbar-thumb {
+  background: rgba(56, 152, 255, 0.45);
+}
+
+.rl-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 136, 0, 0.7);
+}
