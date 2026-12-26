@@ -48,8 +48,13 @@ jobs:
 
       - name: Build unsigned iOS app
         run: |
+          if [ -d "ios/App/App.xcworkspace" ]; then
+            TARGET_ARGS="-workspace ios/App/App.xcworkspace"
+          else
+            TARGET_ARGS="-project ios/App/App.xcodeproj"
+          fi
           xcodebuild \
-            -project ios/App/App.xcodeproj \
+            $TARGET_ARGS \
             -scheme App \
             -configuration Release \
             -sdk iphoneos \
@@ -108,6 +113,9 @@ jobs:
 
       - name: Build Android APK
         run: |
+          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
@@ -159,7 +167,5 @@ jobs:
             تم بناء نسختي الجوال تلقائيًا:
             - **Android**: `RocketLeague.apk` (تثبيت مباشر على أجهزة أندرويد)
             - **iOS**: `RocketLeague.ipa` (غير موقّعة — التثبيت عبر AltStore أو Sideloadly أو توقيع بحساب Apple Developer)
-          files: |
-            release-assets/RocketLeague.ipa
-            release-assets/RocketLeague.apk
+          files: release-assets/*
           generate_release_notes: true
