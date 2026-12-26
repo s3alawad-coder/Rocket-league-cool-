@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Gamepad2, Pause, RotateCcw, UserPlus } from 'lucide-react';
+import { Camera, Gamepad2, Pause, RotateCcw, RotateCw, UserPlus } from 'lucide-react';
 import { t } from '../data/i18n';
 import { GameOptions, HudState, MatchSummary } from '../types';
 
@@ -61,7 +61,7 @@ export function GameHud({
   const [showTouch, setShowTouch] = useState(false);
   const [boostPressed, setBoostPressed] = useState(false);
   const [jumpPressed, setJumpPressed] = useState(false);
-  const [airRollPressed, setAirRollPressed] = useState(false);
+  const [airRollLocked, setAirRollLocked] = useState(false);
   const [knobPos, setKnobPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const analogBaseRef = useRef<HTMLDivElement | null>(null);
   const analogPointerId = useRef<number | null>(null);
@@ -74,6 +74,21 @@ export function GameHud({
         window.matchMedia('(pointer: coarse)').matches ||
         window.innerWidth <= 900);
     setShowTouch(isTouch);
+  }, []);
+
+  // Release locked Air Roll automatically when leaving active gameplay
+  useEffect(() => {
+    if ((isPaused || summary || !showTouch) && airRollLocked) {
+      setAirRollLocked(false);
+      onVirtualChange({ airRoll: false, airRollRight: false });
+    }
+  }, [isPaused, summary, showTouch, airRollLocked, onVirtualChange]);
+
+  useEffect(() => {
+    return () => {
+      onVirtualChange({ airRoll: false, airRollRight: false });
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const updateAnalogFromPointer = (clientX: number, clientY: number) => {
@@ -357,27 +372,30 @@ export function GameHud({
       <div className="pointer-events-auto fixed bottom-4 right-4 z-20 flex flex-col items-end gap-2.5 touch-none select-none">
         {showTouch && !isPaused && !summary && (
           <button
+            type="button"
+            aria-pressed={airRollLocked}
             onPointerDown={(e) => {
               e.preventDefault();
-              e.currentTarget.setPointerCapture(e.pointerId);
-              setAirRollPressed(true);
-              onVirtualChange({ airRoll: true, airRollRight: true });
+              const next = !airRollLocked;
+              setAirRollLocked(next);
+              onVirtualChange({ airRoll: next, airRollRight: next });
             }}
-            onPointerUp={() => {
-              setAirRollPressed(false);
-              onVirtualChange({ airRoll: false, airRollRight: false });
-            }}
-            onPointerCancel={() => {
-              setAirRollPressed(false);
-              onVirtualChange({ airRoll: false, airRollRight: false });
-            }}
-            className={`px-4 h-11 rounded-full border-2 text-[11px] font-display font-black tracking-wider shadow-[0_0_16px_rgba(167,139,250,0.45)] flex items-center justify-center transition-transform touch-none cursor-pointer ${
-              airRollPressed
-                ? 'scale-95 bg-violet-400 border-white text-slate-950'
-                : 'bg-[#1f1647]/88 border-violet-300/80 text-violet-100'
+            className={`px-4 h-11 rounded-full border-2 text-[11px] font-display font-black tracking-wider flex items-center justify-center gap-1.5 transition-all touch-none cursor-pointer ${
+              airRollLocked
+                ? 'bg-violet-400 border-white text-slate-950 shadow-[0_0_24px_rgba(167,139,250,0.95)] scale-[1.03]'
+                : 'bg-[#1f1647]/88 border-violet-300/80 text-violet-100 shadow-[0_0_16px_rgba(167,139,250,0.45)]'
             }`}
           >
-            {isAr ? 'اير رول ↻' : 'AIR ROLL ↻'}
+            <RotateCw className={`w-4 h-4 shrink-0 ${airRollLocked ? 'animate-spin' : ''}`} />
+            <span>
+              {airRollLocked
+                ? isAr
+                  ? 'اير رول: شغال'
+                  : 'AIR ROLL: ON'
+                : isAr
+                ? 'اير رول'
+                : 'AIR ROLL'}
+            </span>
           </button>
         )}
 

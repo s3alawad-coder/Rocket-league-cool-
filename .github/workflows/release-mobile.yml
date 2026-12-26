@@ -46,6 +46,16 @@ jobs:
           fi
           npx cap sync ios
 
+      - name: Apply App Icon (iOS)
+        run: |
+          ICON_SRC="public/assets/aistudio/IMG_1006_7ee8089b.jpeg"
+          ICON_DIR="ios/App/App/Assets.xcassets/AppIcon.appiconset"
+          if [ -f "$ICON_SRC" ] && [ -d "$ICON_DIR" ]; then
+            sips -s format png -z 1024 1024 "$ICON_SRC" --out "$ICON_DIR/AppIcon-512@2x.png"
+            echo "Updated iOS AppIcon:"
+            ls -lh "$ICON_DIR"
+          fi
+
       - name: Build unsigned iOS app
         run: |
           if [ -d "ios/App/App.xcworkspace" ]; then
@@ -110,6 +120,57 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+
+      - name: Apply App Icon (Android)
+        run: |
+          ICON_SRC="public/assets/aistudio/IMG_1006_7ee8089b.jpeg"
+          if [ -f "$ICON_SRC" ] && [ -d "android/app/src/main/res" ]; then
+            python3 - <<'PY'
+          import os, subprocess, sys
+          try:
+              from PIL import Image
+          except ImportError:
+              subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "Pillow"])
+              from PIL import Image
+
+          src = Image.open("public/assets/aistudio/IMG_1006_7ee8089b.jpeg").convert("RGBA")
+          res_dir = "android/app/src/main/res"
+          sizes = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
+          fg_sizes = {
+              "mipmap-mdpi": 108,
+              "mipmap-hdpi": 162,
+              "mipmap-xhdpi": 216,
+              "mipmap-xxhdpi": 324,
+              "mipmap-xxxhdpi": 432,
+          }
+          for folder, sz in sizes.items():
+              out_dir = os.path.join(res_dir, folder)
+              os.makedirs(out_dir, exist_ok=True)
+              resized = src.resize((sz, sz), Image.LANCZOS)
+              resized.save(os.path.join(out_dir, "ic_launcher.png"))
+              resized.save(os.path.join(out_dir, "ic_launcher_round.png"))
+              # Adaptive foreground with safe-zone padding so circular mask never clips
+              fg_sz = fg_sizes[folder]
+              inner_sz = int(fg_sz * 0.66)
+              bg = Image.new("RGBA", (fg_sz, fg_sz), (5, 13, 26, 255))
+              inner = src.resize((inner_sz, inner_sz), Image.LANCZOS)
+              offset = (fg_sz - inner_sz) // 2
+              bg.paste(inner, (offset, offset))
+              bg.save(os.path.join(out_dir, "ic_launcher_foreground.png"))
+
+          bg_xml = os.path.join(res_dir, "values", "ic_launcher_background.xml")
+          if os.path.exists(bg_xml):
+              with open(bg_xml, "w", encoding="utf-8") as f:
+                  f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#050d1a</color>\n</resources>\n')
+          print("Android icons updated successfully")
+          PY
+          fi
 
       - name: Build Android APK
         run: |
