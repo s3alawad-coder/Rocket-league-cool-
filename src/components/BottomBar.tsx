@@ -8,6 +8,7 @@ interface BottomBarProps {
   backLabel?: string;
   onBack?: () => void;
   extraActions?: React.ReactNode;
+  language?: 'en' | 'ar';
 }
 
 export function BottomBar({
@@ -17,7 +18,9 @@ export function BottomBar({
   backLabel,
   onBack,
   extraActions,
+  language = 'ar',
 }: BottomBarProps) {
+  const isAr = language === 'ar';
   const xpPct = Math.min(100, Math.max(8, ((stats.xp % 1000) / 1000) * 100));
   const partyBots = stats.partyBots || 0;
 
@@ -34,7 +37,7 @@ export function BottomBar({
               <span className="inline-flex w-4 h-4 rounded-full bg-rose-600 text-[9px] font-black items-center justify-center text-white">
                 B
               </span>
-              {backLabel || 'BACK'}
+              {backLabel || (isAr ? 'رجوع' : 'BACK')}
             </button>
           )}
           {extraActions}
@@ -127,7 +130,15 @@ export function BottomBar({
               className="flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-display font-bold uppercase tracking-wider text-slate-300 hover:text-white bg-white/5 hover:bg-sky-500/20 border border-white/15 hover:border-sky-300/60 transition cursor-pointer"
             >
               <UserPlus className="w-3.5 h-3.5" />
-              <span>{partyBots >= 2 ? 'FULL PARTY' : 'CREATE PARTY'}</span>
+              <span>
+                {partyBots >= 2
+                  ? isAr
+                    ? 'مجموعة مكتملة'
+                    : 'FULL PARTY'
+                  : isAr
+                  ? 'إنشاء مجموعة'
+                  : 'CREATE PARTY'}
+              </span>
             </button>
           </div>
         </div>

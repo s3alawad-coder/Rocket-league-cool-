@@ -167,8 +167,7 @@ export function EventPanel({
         >
           <div className="text-center mb-5">
             <div className="font-display font-black text-3xl tracking-[0.14em] text-white">
-              ROCKET <span className="text-sky-300">RIVALRY</span>{' '}
-              <span className="text-amber-300">LEGENDS</span>
+              ROCKET <span className="text-sky-300">LEAGUE</span>
             </div>
             <div className="text-xs font-display tracking-widest text-amber-200 uppercase mt-1">
               Competitive Season Event · Champions Field

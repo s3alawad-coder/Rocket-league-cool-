@@ -38,6 +38,7 @@ import {
 import { ANTENNAS, BLUEPRINTS, INVENTORY_ITEMS } from '../data/catalog';
 import { CarLoadout, CarPreset, CareerStats, GameOptions } from '../types';
 import { SUPPORTED_3D_ACCEPT } from '../game/customCarLoader';
+import { SavedCarDesign } from '../utils/customModelStore';
 import { BottomBar } from './BottomBar';
 
 interface GaragePanelProps {
@@ -62,6 +63,9 @@ interface GaragePanelProps {
   onRotateCustomCar?: () => void;
   onResetCustomCar?: () => void;
   onOpenStudio?: () => void;
+  onOpenGallery?: (tab?: 'saved' | 'balls' | 'arenas' | 'community') => void;
+  savedCars?: SavedCarDesign[];
+  onEquipSavedCar?: (car: SavedCarDesign) => void;
 }
 
 type GarageView = 'hub' | 'customize' | 'inventory' | 'blueprints' | 'tradein';
@@ -90,7 +94,11 @@ export function GaragePanel({
   onRotateCustomCar,
   onResetCustomCar,
   onOpenStudio,
+  onOpenGallery,
+  savedCars = [],
+  onEquipSavedCar,
 }: GaragePanelProps) {
+  const isAr = options.language === 'ar';
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [view, setView] = useState<GarageView>('hub');
   const [presetIdx, setPresetIdx] = useState(0);
@@ -103,6 +111,24 @@ export function GaragePanel({
   const [renameText, setRenameText] = useState('');
   const [showFilters, setShowFilters] = useState(false);
   const [onlyFavs, setOnlyFavs] = useState(false);
+  const [equippedSavedId, setEquippedSavedId] = useState<string | null>(null);
+  const [bodyCardSize, setBodyCardSize] = useState<'sm' | 'md' | 'lg'>(() => {
+    try {
+      const saved = localStorage.getItem('rl_body_card_size_v1');
+      if (saved === 'sm' || saved === 'md' || saved === 'lg') return saved;
+    } catch {
+      // ignore
+    }
+    return 'md';
+  });
+  const setAndSaveBodySize = (sz: 'sm' | 'md' | 'lg') => {
+    setBodyCardSize(sz);
+    try {
+      localStorage.setItem('rl_body_card_size_v1', sz);
+    } catch {
+      // ignore
+    }
+  };
 
   const openGlbPicker = () => {
     fileInputRef.current?.click();
@@ -257,7 +283,7 @@ export function GaragePanel({
             >
               <span className="flex items-center gap-2" style={{ transform: 'skewX(10deg)' }}>
                 <span className="w-4 h-4 rounded-full bg-emerald-600 text-white text-[9px] inline-flex items-center justify-center">A</span>
-                CUSTOMIZE CAR
+                {isAr ? 'تخصيص السيارة' : 'CUSTOMIZE CAR'}
               </span>
               <span className="w-2.5 h-2.5 rotate-45 bg-amber-400 border border-amber-700" style={{ transform: 'skewX(10deg) rotate(45deg)' }} />
             </button>
@@ -350,9 +376,22 @@ export function GaragePanel({
             >
               <span className="flex items-center gap-1.5" style={{ transform: 'skewX(10deg)' }}>
                 <Box className="w-3.5 h-3.5" />
-                {options.language === 'ar'
-                  ? 'روبوتات / كورة / مراحل (3D)'
+                {isAr
+                  ? 'استوديو 3D: ألوان / روبوتات / مراحل'
                   : '3D STUDIO: BOTS / BALL / ARENA'}
+              </span>
+            </button>
+
+            <button
+              onClick={() => onOpenGallery?.('saved')}
+              className="h-8 px-3 flex items-center justify-between bg-amber-600/90 hover:bg-amber-500 border border-amber-200/70 text-white font-display font-bold text-[11px] tracking-widest uppercase cursor-pointer"
+              style={{ transform: 'skewX(-10deg)' }}
+            >
+              <span className="flex items-center gap-1.5" style={{ transform: 'skewX(10deg)' }}>
+                <Sparkles className="w-3.5 h-3.5" />
+                {isAr
+                  ? 'الكراج المحفوظ: سيارات / كور / مراحل'
+                  : 'SAVED: CARS · BALLS · STAGES'}
               </span>
             </button>
 
@@ -422,24 +461,74 @@ export function GaragePanel({
                 {custTab}
               </div>
               <div className="text-[10px] font-display font-bold tracking-widest text-sky-300/85 uppercase">
-                {custTab === 'body' ? '3 COLLECTED' : custTab === 'paint' ? (isBlue ? 'BLUE TEAM' : 'ORANGE TEAM') : 'EQUIPPED'}
+                {custTab === 'body'
+                  ? isAr
+                    ? `${3 + savedCars.length} سيارة`
+                    : `${3 + savedCars.length} COLLECTED`
+                  : custTab === 'paint'
+                    ? isBlue
+                      ? 'BLUE TEAM'
+                      : 'ORANGE TEAM'
+                    : 'EQUIPPED'}
               </div>
             </div>
 
             <div className="flex-1 overflow-y-auto p-3">
               {custTab === 'body' && (
                 <div className="space-y-3">
-                  <div className="grid grid-cols-3 gap-2.5">
+                  {/* Image card size selector */}
+                  <div className="flex items-center justify-between gap-2 text-[10px] font-display font-bold text-sky-200">
+                    <span>{isAr ? 'حجم الصورة' : 'IMAGE SIZE'}</span>
+                    <div className="flex gap-1">
+                      {(
+                        [
+                          { id: 'sm', ar: 'صغير', en: 'S' },
+                          { id: 'md', ar: 'وسط', en: 'M' },
+                          { id: 'lg', ar: 'كبير', en: 'L' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setAndSaveBodySize(opt.id)}
+                          className={`px-2.5 py-0.5 border cursor-pointer transition ${
+                            bodyCardSize === opt.id
+                              ? 'bg-sky-200 text-[#07203d] border-white'
+                              : 'bg-[#08172f] text-sky-100 border-white/15 hover:border-sky-300/60'
+                          }`}
+                        >
+                          {isAr ? opt.ar : opt.en}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div
+                    className={`grid gap-2.5 ${
+                      bodyCardSize === 'sm'
+                        ? 'grid-cols-4'
+                        : bodyCardSize === 'lg'
+                          ? 'grid-cols-2'
+                          : 'grid-cols-3'
+                    }`}
+                  >
                     {bodyDisplay.map((b) => {
-                      const active = !customCarName && loadout.body === b.id;
+                      const active = !equippedSavedId && !customCarName && loadout.body === b.id;
+                      const hCls =
+                        bodyCardSize === 'sm'
+                          ? 'h-[82px]'
+                          : bodyCardSize === 'lg'
+                            ? 'h-[144px]'
+                            : 'h-[108px]';
                       return (
                         <button
                           key={b.id}
                           onClick={() => {
+                            setEquippedSavedId(null);
                             if (customCarName) onResetCustomCar?.();
                             update('body', b.id);
                           }}
-                          className={`relative h-[108px] border-2 flex flex-col items-center justify-between p-2 cursor-pointer transition ${
+                          className={`relative ${hCls} border-2 flex flex-col items-center justify-between p-2 cursor-pointer transition ${
                             active
                               ? 'bg-[#1a3f72] border-white shadow-[0_0_16px_rgba(125,211,252,0.7)]'
                               : 'bg-[#08172f] border-white/15 hover:border-sky-300/60'
@@ -450,12 +539,78 @@ export function GaragePanel({
                               <Check className="w-3 h-3 text-white" />
                             </span>
                           )}
-                          <Car className="w-12 h-12 text-sky-200 mt-2" />
-                          <span className="font-display font-bold text-xs text-white">{b.name}</span>
+                          <Car className={`${bodyCardSize === 'sm' ? 'w-8 h-8 mt-1' : bodyCardSize === 'lg' ? 'w-16 h-16 mt-3' : 'w-12 h-12 mt-2'} text-sky-200`} />
+                          <span className="font-display font-bold text-xs text-white truncate max-w-full">{b.name}</span>
+                        </button>
+                      );
+                    })}
+
+                    {/* Saved Garage Cars shown directly inside BODY with their image & custom name */}
+                    {savedCars.map((sc) => {
+                      const active =
+                        equippedSavedId === sc.id ||
+                        (Boolean(sc.customFileHash) && customCarName === sc.name);
+                      const hCls =
+                        bodyCardSize === 'sm'
+                          ? 'h-[82px]'
+                          : bodyCardSize === 'lg'
+                            ? 'h-[144px]'
+                            : 'h-[108px]';
+                      return (
+                        <button
+                          key={sc.id}
+                          onClick={() => {
+                            setEquippedSavedId(sc.id);
+                            onEquipSavedCar?.(sc);
+                          }}
+                          title={sc.name}
+                          className={`relative ${hCls} border-2 overflow-hidden flex flex-col justify-end cursor-pointer transition ${
+                            active
+                              ? 'bg-[#1a3f72] border-white shadow-[0_0_16px_rgba(125,211,252,0.7)]'
+                              : 'bg-[#08172f] border-amber-300/40 hover:border-white'
+                          }`}
+                        >
+                          {sc.thumbnailDataUrl ? (
+                            <img
+                              src={sc.thumbnailDataUrl}
+                              alt={sc.name}
+                              className="absolute inset-0 w-full h-full object-cover"
+                            />
+                          ) : (
+                            <div className="absolute inset-0 flex items-center justify-center">
+                              <Car className="w-11 h-11 text-amber-200/80" />
+                            </div>
+                          )}
+                          <span className="absolute top-1 left-1 px-1.5 py-0.5 bg-black/75 text-[8px] font-display font-black text-amber-200 uppercase">
+                            {sc.customFileHash ? '3D' : sc.loadout.body}
+                          </span>
+                          {active && (
+                            <span className="absolute top-1 right-1 w-5 h-5 rounded-full bg-emerald-500 flex items-center justify-center z-10">
+                              <Check className="w-3 h-3 text-white" />
+                            </span>
+                          )}
+                          <div className="relative z-10 w-full bg-black/78 px-1.5 py-1 text-center">
+                            <span className="block font-display font-bold text-[10px] text-white truncate">
+                              {sc.name}
+                            </span>
+                          </div>
                         </button>
                       );
                     })}
                   </div>
+
+                  {onOpenGallery && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenGallery('saved')}
+                      className="w-full py-1.5 bg-amber-500/90 hover:bg-amber-400 text-slate-950 font-display font-black text-[10px] tracking-wider uppercase flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      {isAr
+                        ? 'حفظ سيارة جديدة بصورتها واسمها في الكراج'
+                        : 'SAVE / EDIT CARS WITH IMAGE & NAME'}
+                    </button>
+                  )}
 
                   {/* Direct .GLB/.GLTF Import Card inside Body tab */}
                   <div className="border border-emerald-400/50 bg-emerald-950/40 p-3 space-y-2">
@@ -528,10 +683,60 @@ export function GaragePanel({
               )}
 
               {custTab === 'paint' && (
-                <div className="space-y-4 px-1">
+                <div className="space-y-3.5 px-1">
+                  {/* Quick Team Switch inside Paint Tab */}
+                  <div className="flex gap-1.5">
+                    <button
+                      onClick={() => update('previewTeam', 'blue')}
+                      className={`flex-1 py-1.5 text-[11px] font-display font-black border cursor-pointer ${
+                        isBlue ? 'bg-sky-500 text-white border-white' : 'bg-[#08172f] text-sky-200 border-white/15'
+                      }`}
+                    >
+                      {isAr ? 'الفريق الأزرق' : 'BLUE TEAM'}
+                    </button>
+                    <button
+                      onClick={() => update('previewTeam', 'orange')}
+                      className={`flex-1 py-1.5 text-[11px] font-display font-black border cursor-pointer ${
+                        !isBlue ? 'bg-orange-500 text-white border-white' : 'bg-[#08172f] text-orange-200 border-white/15'
+                      }`}
+                    >
+                      {isAr ? 'الفريق البرتقالي' : 'ORANGE TEAM'}
+                    </button>
+                  </div>
+
+                  {/* Full-spectrum Custom Color Pickers */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="bg-[#08172f] border border-sky-300/35 p-2 flex items-center justify-between cursor-pointer">
+                      <span className="text-[10px] font-display font-bold text-white">
+                        {isAr ? 'لون أساسي حر' : 'Custom Primary'}
+                      </span>
+                      <input
+                        type="color"
+                        value={isBlue ? loadout.bluePrimary : loadout.orangePrimary}
+                        onChange={(e) =>
+                          update(isBlue ? 'bluePrimary' : 'orangePrimary', e.target.value)
+                        }
+                        className="w-8 h-6 border border-white/40 cursor-pointer"
+                      />
+                    </label>
+                    <label className="bg-[#08172f] border border-sky-300/35 p-2 flex items-center justify-between cursor-pointer">
+                      <span className="text-[10px] font-display font-bold text-white">
+                        {isAr ? 'لون فرعي حر' : 'Custom Accent'}
+                      </span>
+                      <input
+                        type="color"
+                        value={isBlue ? loadout.blueAccent : loadout.orangeAccent}
+                        onChange={(e) =>
+                          update(isBlue ? 'blueAccent' : 'orangeAccent', e.target.value)
+                        }
+                        className="w-8 h-6 border border-white/40 cursor-pointer"
+                      />
+                    </label>
+                  </div>
+
                   <div>
                     <div className="text-[11px] font-display font-bold tracking-widest uppercase text-sky-200 mb-2">
-                      Primary ({isBlue ? 'Blue' : 'Orange'})
+                      {isAr ? `الأساسي (${isBlue ? 'أزرق' : 'برتقالي'})` : `Primary (${isBlue ? 'Blue' : 'Orange'})`}
                     </div>
                     <div className="grid grid-cols-5 gap-2">
                       {(isBlue ? BLUE_PALETTE : ORANGE_PALETTE).map((hex) => (
@@ -548,7 +753,7 @@ export function GaragePanel({
                   </div>
                   <div>
                     <div className="text-[11px] font-display font-bold tracking-widest uppercase text-sky-200 mb-2">
-                      Accent ({isBlue ? 'Blue' : 'Orange'})
+                      {isAr ? `الفرعي (${isBlue ? 'أزرق' : 'برتقالي'})` : `Accent (${isBlue ? 'Blue' : 'Orange'})`}
                     </div>
                     <div className="grid grid-cols-5 gap-2">
                       {ACCENT_PALETTE.map((hex) => (
@@ -1068,7 +1273,13 @@ export function GaragePanel({
               onClick={() => update('previewTeam', isBlue ? 'orange' : 'blue')}
               className="flex items-center gap-1.5 px-3 py-1 text-xs font-display font-bold uppercase tracking-wider text-white bg-[#091528]/90 border border-sky-400/40 hover:border-white cursor-pointer"
             >
-              {isBlue ? 'VIEW ORANGE CAR' : 'VIEW BLUE CAR'}
+              {isAr
+                ? isBlue
+                  ? 'معاينة السيارة البرتقالية'
+                  : 'معاينة السيارة الزرقاء'
+                : isBlue
+                ? 'VIEW ORANGE CAR'
+                : 'VIEW BLUE CAR'}
             </button>
           </>
         }

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Camera, Gamepad2, Pause, RotateCcw } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Camera, Gamepad2, Pause, RotateCcw, UserPlus } from 'lucide-react';
 import { t } from '../data/i18n';
 import { GameOptions, HudState, MatchSummary } from '../types';
 
@@ -15,7 +15,22 @@ interface GameHudProps {
   onFlip: () => void;
   onFreePlayAction: (action: 'pass' | 'pop' | 'shoot' | 'reset') => void;
   onNextTournamentRound: () => void;
-  onVirtualChange: (patch: { throttle?: number; steer?: number; boost?: boolean; jump?: boolean; drift?: boolean }) => void;
+  onNextRingsLevel?: () => void;
+  onInviteFriends?: () => void;
+  onVirtualChange: (patch: {
+    throttle?: number;
+    steer?: number;
+    boost?: boolean;
+    jump?: boolean;
+    drift?: boolean;
+    pitchUp?: boolean;
+    pitchDown?: boolean;
+    airPitchInput?: number;
+    analogActive?: boolean;
+    airRoll?: boolean;
+    airRollLeft?: boolean;
+    airRollRight?: boolean;
+  }) => void;
 }
 
 function formatClock(sec: number): string {
@@ -37,10 +52,19 @@ export function GameHud({
   onFlip,
   onFreePlayAction,
   onNextTournamentRound,
+  onNextRingsLevel,
+  onInviteFriends,
   onVirtualChange,
 }: GameHudProps) {
   const tr = t(options.language);
+  const isAr = options.language === 'ar';
   const [showTouch, setShowTouch] = useState(false);
+  const [boostPressed, setBoostPressed] = useState(false);
+  const [jumpPressed, setJumpPressed] = useState(false);
+  const [airRollPressed, setAirRollPressed] = useState(false);
+  const [knobPos, setKnobPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const analogBaseRef = useRef<HTMLDivElement | null>(null);
+  const analogPointerId = useRef<number | null>(null);
 
   useEffect(() => {
     const isTouch =
@@ -52,6 +76,42 @@ export function GameHud({
     setShowTouch(isTouch);
   }, []);
 
+  const updateAnalogFromPointer = (clientX: number, clientY: number) => {
+    const el = analogBaseRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width * 0.5;
+    const cy = rect.top + rect.height * 0.5;
+    const maxR = rect.width * 0.4;
+    let dx = clientX - cx;
+    let dy = clientY - cy;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxR && dist > 0) {
+      dx = (dx / dist) * maxR;
+      dy = (dy / dist) * maxR;
+    }
+    setKnobPos({ x: dx, y: dy });
+    const nx = maxR > 0 ? dx / maxR : 0; // -1 (left) .. +1 (right)
+    const ny = maxR > 0 ? -dy / maxR : 0; // +1 (up) .. -1 (down)
+    onVirtualChange({
+      throttle: Math.abs(ny) > 0.08 ? ny : 0,
+      steer: Math.abs(nx) > 0.08 ? -nx : 0,
+      airPitchInput: Math.abs(ny) > 0.06 ? ny : 0,
+      analogActive: true,
+    });
+  };
+
+  const resetAnalog = () => {
+    analogPointerId.current = null;
+    setKnobPos({ x: 0, y: 0 });
+    onVirtualChange({
+      throttle: 0,
+      steer: 0,
+      airPitchInput: 0,
+      analogActive: false,
+    });
+  };
+
   // Authentic circular Rocket League boost gauge math
   const radius = 48;
   const circumference = 2 * Math.PI * radius;
@@ -61,7 +121,34 @@ export function GameHud({
   return (
     <div className="fixed inset-0 z-20 pointer-events-none select-none">
       {/* === TOP SCOREBOARD === */}
-      {hud.kind !== 'training' ? (
+      {hud.kind === 'rings' && hud.rings ? (
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 flex items-stretch bg-[#061224]/92 border border-cyan-300/60 shadow-lg">
+          <div className="px-4 py-1.5 border-r border-white/15 text-center">
+            <div className="text-[10px] text-cyan-300 font-display font-bold tracking-wider">
+              {isAr ? 'المستوى' : 'LEVEL'}
+            </div>
+            <div className="font-mono-num font-bold text-xl text-white leading-none">
+              {hud.rings.level}/100
+            </div>
+          </div>
+          <div className="px-4 py-1.5 border-r border-white/15 text-center">
+            <div className="text-[10px] text-emerald-300 font-display font-bold tracking-wider">
+              {isAr ? 'الحلقات' : 'RINGS'}
+            </div>
+            <div className="font-mono-num font-bold text-xl text-white leading-none">
+              {hud.rings.passed}/{hud.rings.total}
+            </div>
+          </div>
+          <div className="px-4 py-1.5 text-center">
+            <div className="text-[10px] text-amber-300 font-display font-bold tracking-wider">
+              {isAr ? 'الوقت' : 'TIME'}
+            </div>
+            <div className="font-mono-num font-bold text-xl text-amber-200 leading-none">
+              {hud.rings.timerSec.toFixed(1)}s
+            </div>
+          </div>
+        </div>
+      ) : hud.kind !== 'training' ? (
         <div className="absolute top-3 left-1/2 -translate-x-1/2 flex items-stretch">
           <div className="bg-[#0b6cff]/95 px-5 py-1.5 min-w-[66px] text-center border-b-2 border-[#7dd3fc]">
             <div className="font-display font-bold text-3xl font-mono-num text-white leading-none">
@@ -89,6 +176,17 @@ export function GameHud({
               {hud.orangeScore}
             </div>
           </div>
+          {hud.onlineInfo && (
+            <div className="absolute -bottom-6 left-1/2 -translate-x-1/2 whitespace-nowrap px-2.5 py-0.5 bg-[#061529]/90 border border-sky-300/40 text-[10px] font-display font-bold tracking-wider text-sky-200">
+              {hud.onlineInfo.mode === 'public'
+                ? isAr
+                  ? `سيرفر عام · ${hud.onlineInfo.playerCount} لاعبين`
+                  : `PUBLIC · ${hud.onlineInfo.playerCount} PLAYERS`
+                : isAr
+                ? `سيرفر خاص · كود: ${hud.onlineInfo.code}`
+                : `PRIVATE · CODE: ${hud.onlineInfo.code}`}
+            </div>
+          )}
         </div>
       ) : (
         /* Training Shot Counter HUD */
@@ -135,13 +233,24 @@ export function GameHud({
         >
           <Gamepad2 className="w-4 h-4" />
         </button>
-        {(hud.kind === 'freeplay' || hud.kind === 'training') && (
+        {(hud.kind === 'freeplay' || hud.kind === 'training' || hud.kind === 'rings') && (
           <button
             onClick={() => onFreePlayAction('reset')}
             className="h-9 px-3 bg-[#071833]/88 hover:bg-[#102d5c] border border-white/15 text-xs font-display font-bold text-white flex items-center gap-1.5 cursor-pointer"
+            title={hud.kind === 'rings' ? (isAr ? 'إعادة المرحلة من الأول' : 'Restart level') : 'Reset'}
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span>R</span>
+            <span>{hud.kind === 'rings' ? (isAr ? 'إعادة R' : 'R') : 'R'}</span>
+          </button>
+        )}
+        {hud.onlineInfo && onInviteFriends && (
+          <button
+            onClick={onInviteFriends}
+            className="h-9 px-3 bg-emerald-500/90 hover:bg-emerald-400 border border-emerald-200/80 text-xs font-display font-black text-[#04182a] flex items-center gap-1.5 cursor-pointer shadow"
+            title={isAr ? 'دعوة صديق للغرفة' : 'Invite a friend'}
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>{isAr ? 'دعوة صديق' : 'INVITE'}</span>
           </button>
         )}
         <button
@@ -237,21 +346,98 @@ export function GameHud({
           <span className="opacity-70">[Y]</span>
         </button>
 
-        <div className="hidden md:block text-[11px] text-white/80 bg-[#061224]/72 px-2.5 py-1 border border-white/10">
-          WASD Drive · Space Jump/Flip · F/Click Boost · Shift Drift
+        <div className="hidden md:block text-[11px] text-white/85 bg-[#061224]/78 px-2.5 py-1 border border-cyan-300/20">
+          {isAr
+            ? 'WASD حركة · Space نط/شقلبة · Q/E/Shift اير رول يمين · F/Click بوست · R إعادة'
+            : 'WASD Move · Space Jump/Flip · Q/E/Shift Air Roll Right · F/Click Boost · R Restart'}
         </div>
       </div>
 
-      {/* Bottom-Right Authentic Radial Boost Gauge */}
-      <div className="absolute bottom-4 right-4 flex items-center gap-3">
-        <div className="relative w-28 h-28 flex items-center justify-center">
-          <svg className="w-28 h-28 -rotate-90" viewBox="0 0 112 112">
+      {/* Bottom-Right: Air Roll (compact above) + Jump/Flip + Clickable Numbered Boost Gauge Circle */}
+      <div className="pointer-events-auto fixed bottom-4 right-4 z-20 flex flex-col items-end gap-2.5 touch-none select-none">
+        {showTouch && !isPaused && !summary && (
+          <button
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              setAirRollPressed(true);
+              onVirtualChange({ airRoll: true, airRollRight: true });
+            }}
+            onPointerUp={() => {
+              setAirRollPressed(false);
+              onVirtualChange({ airRoll: false, airRollRight: false });
+            }}
+            onPointerCancel={() => {
+              setAirRollPressed(false);
+              onVirtualChange({ airRoll: false, airRollRight: false });
+            }}
+            className={`px-4 h-11 rounded-full border-2 text-[11px] font-display font-black tracking-wider shadow-[0_0_16px_rgba(167,139,250,0.45)] flex items-center justify-center transition-transform touch-none cursor-pointer ${
+              airRollPressed
+                ? 'scale-95 bg-violet-400 border-white text-slate-950'
+                : 'bg-[#1f1647]/88 border-violet-300/80 text-violet-100'
+            }`}
+          >
+            {isAr ? 'اير رول ↻' : 'AIR ROLL ↻'}
+          </button>
+        )}
+
+        <div className="flex items-end gap-3">
+          {showTouch && !isPaused && !summary && (
+            <button
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                setJumpPressed(true);
+                onVirtualChange({ jump: true });
+              }}
+              onPointerUp={() => {
+                setJumpPressed(false);
+                onVirtualChange({ jump: false });
+              }}
+              onPointerCancel={() => {
+                setJumpPressed(false);
+                onVirtualChange({ jump: false });
+              }}
+              className={`w-[88px] h-[88px] rounded-full border-2 text-xs font-display font-black tracking-wide text-white shadow-[0_0_24px_rgba(56,189,248,0.45)] flex items-center justify-center transition-transform touch-none cursor-pointer ${
+                jumpPressed
+                  ? 'scale-92 bg-sky-400 border-white text-slate-950'
+                  : 'bg-[#0a2a54]/88 border-sky-300/80'
+              }`}
+            >
+              {isAr ? 'نط / شقلبة' : 'JUMP / FLIP'}
+            </button>
+          )}
+
+        <button
+          type="button"
+          aria-label={isAr ? 'بوست' : 'Boost'}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            e.currentTarget.setPointerCapture(e.pointerId);
+            setBoostPressed(true);
+            onVirtualChange({ boost: true });
+          }}
+          onPointerUp={() => {
+            setBoostPressed(false);
+            onVirtualChange({ boost: false });
+          }}
+          onPointerCancel={() => {
+            setBoostPressed(false);
+            onVirtualChange({ boost: false });
+          }}
+          className={`relative w-28 h-28 rounded-full flex items-center justify-center touch-none cursor-pointer transition-transform ${
+            boostPressed
+              ? 'scale-95 drop-shadow-[0_0_24px_rgba(255,159,28,0.95)]'
+              : 'drop-shadow-[0_0_12px_rgba(255,106,0,0.35)]'
+          }`}
+        >
+          <svg className="w-28 h-28 -rotate-90 pointer-events-none" viewBox="0 0 112 112">
             <circle
               cx="56"
               cy="56"
               r={radius}
-              fill="rgba(6, 18, 36, 0.88)"
-              stroke="rgba(255,255,255,0.14)"
+              fill={boostPressed ? 'rgba(120, 40, 0, 0.92)' : 'rgba(6, 18, 36, 0.88)'}
+              stroke={boostPressed ? 'rgba(255, 220, 140, 0.6)' : 'rgba(255,255,255,0.14)'}
               strokeWidth="9"
             />
             <circle
@@ -266,97 +452,48 @@ export function GameHud({
               strokeDashoffset={circumference - boostArc}
             />
           </svg>
-          <div className="absolute inset-0 flex flex-col items-center justify-center">
+          <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
             <span className="font-display italic font-bold text-3xl font-mono-num text-white leading-none">
               {hud.boost}
             </span>
-            <span className="text-[10px] font-display font-bold tracking-widest text-slate-300 mt-0.5">
-              BOOST
+            <span className="text-[10px] font-display font-bold tracking-widest text-amber-200 mt-0.5">
+              {isAr ? 'بوست' : 'BOOST'}
             </span>
           </div>
+        </button>
         </div>
       </div>
 
-      {/* Complete Mobile Touch Controls (works in BOTH Portrait & Landscape phones + toggleable) */}
+      {/* Left-Side Clean Smooth Analog Joystick ONLY */}
       {showTouch && !isPaused && !summary && (
-        <div className="pointer-events-none fixed inset-x-3 bottom-16 sm:bottom-5 z-20 flex items-end justify-between touch-none select-none">
-          {/* Left Side: Steering + Gas/Reverse */}
-          <div className="pointer-events-auto flex flex-col gap-2">
-            <div className="flex gap-2">
-              <button
-                onPointerDown={(e) => { e.preventDefault(); onVirtualChange({ throttle: 1 }); }}
-                onPointerUp={() => onVirtualChange({ throttle: 0 })}
-                onPointerCancel={() => onVirtualChange({ throttle: 0 })}
-                className="w-16 h-12 rounded-xl bg-[#0b6cff]/80 active:bg-[#38bdf8] border-2 border-white/35 text-xs font-display font-black text-white shadow-lg touch-none"
-              >
-                GAS
-              </button>
-              <button
-                onPointerDown={(e) => { e.preventDefault(); onVirtualChange({ throttle: -1 }); }}
-                onPointerUp={() => onVirtualChange({ throttle: 0 })}
-                onPointerCancel={() => onVirtualChange({ throttle: 0 })}
-                className="w-14 h-12 rounded-xl bg-rose-700/80 active:bg-rose-500 border-2 border-white/30 text-xs font-display font-black text-white shadow-lg touch-none"
-              >
-                REV
-              </button>
-            </div>
-            <div className="flex gap-2">
-              <button
-                onPointerDown={(e) => { e.preventDefault(); onVirtualChange({ steer: 1 }); }}
-                onPointerUp={() => onVirtualChange({ steer: 0 })}
-                onPointerCancel={() => onVirtualChange({ steer: 0 })}
-                className="w-16 h-14 rounded-xl bg-[#071833]/82 active:bg-sky-500 border-2 border-white/35 text-xl font-bold text-white shadow-lg touch-none"
-              >
-                ◀
-              </button>
-              <button
-                onPointerDown={(e) => { e.preventDefault(); onVirtualChange({ steer: -1 }); }}
-                onPointerUp={() => onVirtualChange({ steer: 0 })}
-                onPointerCancel={() => onVirtualChange({ steer: 0 })}
-                className="w-16 h-14 rounded-xl bg-[#071833]/82 active:bg-sky-500 border-2 border-white/35 text-xl font-bold text-white shadow-lg touch-none"
-              >
-                ▶
-              </button>
-            </div>
-          </div>
-
-          {/* Right Side: Boost, Drift, Jump & One-Tap FLIP (شقلبة) */}
-          <div className="pointer-events-auto mr-28 sm:mr-32 flex flex-col items-end gap-2">
-            <div className="flex gap-2">
-              <button
-                onPointerDown={(e) => { e.preventDefault(); onFlip(); }}
-                className="px-4 h-12 rounded-full bg-gradient-to-r from-sky-400 to-cyan-300 active:scale-95 border-2 border-white text-[#06203e] text-xs font-display font-black tracking-wider shadow-[0_0_18px_rgba(56,189,248,0.65)] touch-none"
-              >
-                FLIP
-              </button>
-              <button
-                onPointerDown={(e) => { e.preventDefault(); onVirtualChange({ drift: true }); }}
-                onPointerUp={() => onVirtualChange({ drift: false })}
-                onPointerCancel={() => onVirtualChange({ drift: false })}
-                className="w-14 h-12 rounded-full bg-slate-800/85 active:bg-slate-600 border-2 border-white/30 text-[10px] font-display font-bold text-white shadow-lg touch-none"
-              >
-                DRIFT
-              </button>
-            </div>
-            <div className="flex gap-2.5">
-              <button
-                onPointerDown={(e) => { e.preventDefault(); onVirtualChange({ boost: true }); }}
-                onPointerUp={() => onVirtualChange({ boost: false })}
-                onPointerCancel={() => onVirtualChange({ boost: false })}
-                className="w-16 h-16 rounded-full bg-[#ff6a00]/88 active:bg-[#ff9f1c] border-2 border-amber-200/80 text-xs font-display font-black text-white shadow-[0_0_18px_rgba(255,106,0,0.5)] touch-none"
-              >
-                BOOST
-              </button>
-              <button
-                onPointerDown={(e) => { e.preventDefault(); onVirtualChange({ jump: true }); }}
-                onPointerUp={() => onVirtualChange({ jump: false })}
-                onPointerCancel={() => onVirtualChange({ jump: false })}
-                className="w-16 h-16 rounded-full bg-[#0c2d5c]/88 active:bg-sky-500 border-2 border-sky-200/70 text-xs font-display font-black text-white shadow-lg touch-none"
-              >
-                JUMP
-              </button>
-            </div>
-          </div>
+        <div
+          ref={analogBaseRef}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            analogPointerId.current = e.pointerId;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            updateAnalogFromPointer(e.clientX, e.clientY);
+          }}
+          onPointerMove={(e) => {
+            if (analogPointerId.current !== e.pointerId) return;
+            e.preventDefault();
+            updateAnalogFromPointer(e.clientX, e.clientY);
+          }}
+          onPointerUp={(e) => {
+            if (analogPointerId.current === e.pointerId) resetAnalog();
+          }}
+          onPointerCancel={(e) => {
+            if (analogPointerId.current === e.pointerId) resetAnalog();
+          }}
+          className="pointer-events-auto fixed bottom-6 left-5 z-20 w-[132px] h-[132px] rounded-full bg-[#06152c]/65 border-2 border-sky-300/60 shadow-[0_0_24px_rgba(14,165,233,0.28)] flex items-center justify-center touch-none select-none cursor-grab active:cursor-grabbing"
+        >
+          <div className="w-16 h-16 rounded-full border border-white/15 pointer-events-none" />
+          <div
+            className="absolute w-14 h-14 rounded-full bg-gradient-to-br from-sky-200 to-sky-500 border-2 border-white shadow-[0_4px_16px_rgba(56,189,248,0.65)] pointer-events-none"
+            style={{
+              transform: `translate(${knobPos.x}px, ${knobPos.y}px)`,
+            }}
+          />
         </div>
       )}
 
@@ -373,6 +510,15 @@ export function GameHud({
             >
               {tr.resume}
             </button>
+            {hud.onlineInfo && onInviteFriends && (
+              <button
+                onClick={onInviteFriends}
+                className="w-full py-3 bg-emerald-500 hover:bg-emerald-400 text-[#05182d] font-display font-black tracking-wider flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4" />
+                {isAr ? 'دعوة صديق للغرفة' : 'INVITE FRIEND TO ROOM'}
+              </button>
+            )}
             <button
               onClick={onRestart}
               className="w-full py-3 bg-[#0b254d] hover:bg-[#123974] border border-white/15 text-white font-display font-bold tracking-wider cursor-pointer"
@@ -414,7 +560,16 @@ export function GameHud({
               </h2>
             </div>
 
-            {summary.isTraining ? (
+            {summary.isRings ? (
+              <div className="bg-[#0a2145] border border-cyan-300/40 py-4 px-6">
+                <div className="font-display font-bold text-4xl font-mono-num text-cyan-300">
+                  {isAr ? `المستوى ${summary.ringsLevel}` : `LEVEL ${summary.ringsLevel}`}
+                </div>
+                <div className="text-sm font-mono-num text-white mt-1">
+                  {isAr ? 'الوقت:' : 'Time:'} {(summary.ringsTimeSec || 0).toFixed(2)}s
+                </div>
+              </div>
+            ) : summary.isTraining ? (
               <div className="bg-[#0a2145] border border-white/10 py-4 px-6">
                 <div className="font-display font-bold text-4xl font-mono-num text-white">
                   {summary.trainingMade} / {summary.trainingTotal}
@@ -424,14 +579,14 @@ export function GameHud({
             ) : (
               <div className="flex items-center justify-center gap-6 bg-[#0a2145] border border-white/10 py-4">
                 <div>
-                  <div className="text-xs text-[#7dd3fc]">BLUE</div>
+                  <div className="text-xs text-[#7dd3fc]">{isAr ? 'الأزرق' : 'BLUE'}</div>
                   <div className="font-display font-bold text-4xl font-mono-num text-white">
                     {summary.blueScore}
                   </div>
                 </div>
                 <div className="text-2xl text-slate-500">—</div>
                 <div>
-                  <div className="text-xs text-[#ff9f43]">ORANGE</div>
+                  <div className="text-xs text-[#ff9f43]">{isAr ? 'البرتقالي' : 'ORANGE'}</div>
                   <div className="font-display font-bold text-4xl font-mono-num text-white">
                     {summary.orangeScore}
                   </div>
@@ -441,7 +596,7 @@ export function GameHud({
 
             <div className="grid grid-cols-4 gap-2 text-xs">
               <div className="bg-[#0a1f3d] p-2.5 border border-white/10">
-                <div className="text-slate-400">Goals</div>
+                <div className="text-slate-400">{isAr ? 'أهداف' : 'Goals'}</div>
                 <div className="font-mono-num font-bold text-lg text-white">{summary.goalsScored}</div>
               </div>
               <div className="bg-[#0a1f3d] p-2.5 border border-white/10">
@@ -449,7 +604,7 @@ export function GameHud({
                 <div className="font-mono-num font-bold text-lg text-[#22c55e]">+{summary.xpEarned}</div>
               </div>
               <div className="bg-[#0a1f3d] p-2.5 border border-white/10">
-                <div className="text-slate-400">Credits</div>
+                <div className="text-slate-400">{isAr ? 'رصيد' : 'Credits'}</div>
                 <div className="font-mono-num font-bold text-lg text-[#facc15]">+{summary.creditsEarned}</div>
               </div>
               <div className="bg-[#0a1f3d] p-2.5 border border-white/10">
@@ -461,6 +616,14 @@ export function GameHud({
             </div>
 
             <div className="flex flex-wrap gap-3 justify-center pt-2">
+              {summary.isRings && (summary.ringsLevel || 1) < 100 && onNextRingsLevel && (
+                <button
+                  onClick={onNextRingsLevel}
+                  className="px-6 py-3 bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-black tracking-wider cursor-pointer"
+                >
+                  {isAr ? `المستوى ${(summary.ringsLevel || 1) + 1}` : `NEXT LEVEL ${(summary.ringsLevel || 1) + 1}`}
+                </button>
+              )}
               {summary.isTournament && summary.won && (summary.tournamentRound || 0) < 3 && (
                 <button
                   onClick={onNextTournamentRound}

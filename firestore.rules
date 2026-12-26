@@ -1,0 +1,325 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // === Reusable Hardened Helpers ===
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isHexColor(v) {
+      return v is string && v.size() >= 4 && v.size() <= 16 && v.matches('^#[0-9a-fA-F]{3,8}$');
+    }
+
+    function isValidCode6(v) {
+      return v is string && v.size() == 6 && v.matches('^[A-HJ-NP-Z2-9]{6}$');
+    }
+
+    function isValidThumbnail(v) {
+      return v is string && v.size() <= 120000 && (
+        v == '' || v.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+      );
+    }
+
+    function isValidColorMode(v) {
+      return v is string && v in ['auto', 'full', 'original'];
+    }
+
+    function isValidLoadout(l) {
+      return l is map
+        && l.keys().hasAll([
+          'body', 'bluePrimary', 'blueAccent', 'orangePrimary', 'orangeAccent',
+          'decal', 'wheels', 'boost', 'topper', 'goalExplosion', 'previewTeam'
+        ])
+        && l.keys().hasOnly([
+          'body', 'bluePrimary', 'blueAccent', 'orangePrimary', 'orangeAccent',
+          'decal', 'wheels', 'boost', 'topper', 'antenna', 'goalExplosion', 'previewTeam'
+        ])
+        && l.body is string && l.body in ['octane', 'dominus', 'fennec']
+        && isHexColor(l.bluePrimary)
+        && isHexColor(l.blueAccent)
+        && isHexColor(l.orangePrimary)
+        && isHexColor(l.orangeAccent)
+        && l.decal is string && l.decal in ['stock', 'stripes', 'flames', 'lightning', 'tech']
+        && l.wheels is string && l.wheels in ['dieci', 'cristiano', 'tunica', 'reactor', 'goldstone']
+        && l.boost is string && l.boost in ['standard', 'plasma', 'goldrush', 'neon', 'emerald', 'crimson']
+        && l.topper is string && l.topper in ['none', 'fin', 'crown', 'mohawk', 'cone']
+        && (!('antenna' in l) || (l.antenna is string && l.antenna in ['none', 'curly_straw', 'flag_sa', 'flag_ae', 'flag_dz', 'flag_eg', 'flag_ar']))
+        && l.goalExplosion is string && l.goalExplosion in ['classic', 'electro', 'solar', 'supernova', 'gold']
+        && l.previewTeam is string && l.previewTeam in ['blue', 'orange'];
+    }
+
+    function isValidSavedCar(data, ownerUid) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'authorName', 'thumbnailDataUrl',
+          'loadout', 'yawOffsetDeg', 'colorMode', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'authorName', 'thumbnailDataUrl',
+          'loadout', 'customFileHash', 'customFileName',
+          'yawOffsetDeg', 'colorMode', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == ownerUid && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 40
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 40
+        && isValidThumbnail(data.thumbnailDataUrl)
+        && isValidLoadout(data.loadout)
+        && (!('customFileHash' in data) || (data.customFileHash is string && data.customFileHash.size() <= 128))
+        && (!('customFileName' in data) || (data.customFileName is string && data.customFileName.size() <= 120))
+        && data.yawOffsetDeg is number && data.yawOffsetDeg >= 0 && data.yawOffsetDeg <= 360
+        && isValidColorMode(data.colorMode)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCommunityCar(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'authorName', 'thumbnailDataUrl',
+          'loadout', 'yawOffsetDeg', 'colorMode', 'shareCode',
+          'downloads', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'authorName', 'thumbnailDataUrl',
+          'loadout', 'customFileHash', 'customFileName',
+          'yawOffsetDeg', 'colorMode', 'shareCode',
+          'downloads', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 40
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 40
+        && isValidThumbnail(data.thumbnailDataUrl)
+        && isValidLoadout(data.loadout)
+        && (!('customFileHash' in data) || (data.customFileHash is string && data.customFileHash.size() <= 128))
+        && (!('customFileName' in data) || (data.customFileName is string && data.customFileName.size() <= 120))
+        && data.yawOffsetDeg is number && data.yawOffsetDeg >= 0 && data.yawOffsetDeg <= 360
+        && isValidColorMode(data.colorMode)
+        && data.shareCode is string && data.shareCode.size() >= 3 && data.shareCode.size() <= 1200
+        && data.downloads is number && data.downloads >= 0 && data.downloads <= 100000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRingsProgress(data, ownerUid) {
+      return data.keys().hasAll(['ownerId', 'highestLevel', 'completedLevels', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'highestLevel', 'completedLevels', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == ownerUid && isValidId(data.ownerId)
+        && data.highestLevel is number && data.highestLevel >= 1 && data.highestLevel <= 100
+        && data.completedLevels is map && data.completedLevels.keys().size() <= 100
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFriendProfile(data, ownerUid) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'friendCode', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'displayName', 'friendCode', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == ownerUid && isValidId(data.ownerId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40
+        && isValidCode6(data.friendCode)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFriendEntry(data, ownerUid, friendUid) {
+      return data.keys().hasAll(['ownerId', 'friendUid', 'displayName', 'friendCode', 'addedAt'])
+        && data.keys().hasOnly(['ownerId', 'friendUid', 'displayName', 'friendCode', 'addedAt'])
+        && data.ownerId is string && data.ownerId == ownerUid && isValidId(data.ownerId)
+        && data.friendUid is string && data.friendUid == friendUid && isValidId(data.friendUid)
+        && data.friendUid != ownerUid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40
+        && isValidCode6(data.friendCode)
+        && data.addedAt is timestamp;
+    }
+
+    function isValidRoomInvite(data) {
+      return data.keys().hasAll(['fromUid', 'fromName', 'toUid', 'roomCode', 'roomMode', 'createdAt'])
+        && data.keys().hasOnly(['fromUid', 'fromName', 'toUid', 'roomCode', 'roomMode', 'createdAt'])
+        && data.fromUid is string && isValidId(data.fromUid)
+        && data.toUid is string && isValidId(data.toUid)
+        && data.fromUid != data.toUid
+        && data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 40
+        && isValidCode6(data.roomCode)
+        && data.roomMode is string && data.roomMode in ['public', 'private']
+        && data.createdAt is timestamp;
+    }
+
+    // === 1. User Private Garage Saved Cars ===
+    match /users/{userId}/savedCars/{carId} {
+      allow get: if isSignedIn() && isValidId(userId) && isValidId(carId) && request.auth.uid == userId;
+      allow list: if isSignedIn() && request.auth.uid == userId && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerified()
+        && isValidId(userId) && isValidId(carId)
+        && request.auth.uid == userId
+        && isValidSavedCar(incoming(), request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId) && isValidId(carId)
+        && request.auth.uid == userId
+        && existing().ownerId == request.auth.uid
+        && isValidSavedCar(incoming(), request.auth.uid)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'authorName', 'thumbnailDataUrl', 'loadout',
+          'customFileHash', 'customFileName', 'yawOffsetDeg', 'colorMode', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified()
+        && isValidId(userId) && isValidId(carId)
+        && request.auth.uid == userId
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // === 2. User Private Rings Progress (100 Levels) ===
+    match /users/{userId}/progress/{progressId} {
+      allow get: if isSignedIn() && isValidId(userId) && isValidId(progressId) && request.auth.uid == userId;
+
+      allow create: if isVerified()
+        && isValidId(userId) && progressId == 'rings'
+        && request.auth.uid == userId
+        && isValidRingsProgress(incoming(), request.auth.uid)
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId) && progressId == 'rings'
+        && request.auth.uid == userId
+        && existing().ownerId == request.auth.uid
+        && isValidRingsProgress(incoming(), request.auth.uid)
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['highestLevel', 'completedLevels', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // === 3. Public Community Gallery (Non-PII Public Car Showcase) ===
+    match /communityCars/{carId} {
+      // Non-PII public catalog so all players can browse and download cars with images
+      allow get: if isValidId(carId) && resource.data.ownerId is string;
+      allow list: if resource.data.ownerId is string && resource.data.ownerId.size() > 0;
+
+      allow create: if isVerified()
+        && isValidId(carId)
+        && isValidCommunityCar(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().downloads == 1
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(carId)
+        && isValidCommunityCar(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Owner edits display metadata / image
+          (existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'thumbnailDataUrl', 'updatedAt']))
+          ||
+          // Action 2: Community user increments download counter by exactly +1
+          (incoming().downloads == existing().downloads + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['downloads', 'updatedAt']))
+        );
+
+      allow delete: if isVerified()
+        && isValidId(carId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // === 4. Non-PII Friend Directory (Friend Code Lookup) ===
+    match /friendProfiles/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && resource.data.ownerId is string;
+      allow list: if isSignedIn()
+        && resource.data.ownerId is string
+        && isValidCode6(resource.data.friendCode)
+        && request.query.limit != null
+        && request.query.limit <= 5;
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidFriendProfile(incoming(), request.auth.uid)
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && existing().ownerId == request.auth.uid
+        && isValidFriendProfile(incoming(), request.auth.uid)
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'friendCode', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // === 5. User Private Friends List ===
+    match /users/{userId}/friends/{friendUid} {
+      allow get: if isSignedIn() && isValidId(userId) && isValidId(friendUid) && request.auth.uid == userId;
+      allow list: if isSignedIn() && request.auth.uid == userId && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerified()
+        && isValidId(userId) && isValidId(friendUid)
+        && request.auth.uid == userId
+        && isValidFriendEntry(incoming(), request.auth.uid, friendUid)
+        && incoming().addedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId) && isValidId(friendUid)
+        && request.auth.uid == userId
+        && existing().ownerId == request.auth.uid
+        && isValidFriendEntry(incoming(), request.auth.uid, friendUid)
+        && incoming().ownerId == existing().ownerId
+        && incoming().friendUid == existing().friendUid
+        && incoming().addedAt == existing().addedAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'friendCode']);
+
+      allow delete: if isVerified()
+        && isValidId(userId) && isValidId(friendUid)
+        && request.auth.uid == userId
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // === 6. Direct Online Room Invites ===
+    match /roomInvites/{inviteId} {
+      allow get: if isSignedIn()
+        && isValidId(inviteId)
+        && (resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid);
+      allow list: if isSignedIn() && resource.data.toUid == request.auth.uid;
+
+      allow create: if isVerified()
+        && isValidId(inviteId)
+        && isValidRoomInvite(incoming())
+        && incoming().fromUid == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerified()
+        && isValidId(inviteId)
+        && (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid);
+    }
+  }
+}

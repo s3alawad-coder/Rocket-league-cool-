@@ -141,7 +141,7 @@ export const DEFAULT_OPTIONS: GameOptions = {
   ballCamDefault: true,
   volume: 0.7,
   muted: false,
-  language: 'en',
+  language: 'ar',
   cameraDistance: 11.5,
   cameraHeight: 4.1,
 };

@@ -1,0 +1,324 @@
+{
+  "entities": {
+    "SavedCar": {
+      "title": "SavedCar",
+      "description": "A user's saved car design with preview thumbnail stored in their private Garage collection.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the saved car design.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "authorName": {
+          "type": "string",
+          "description": "In-game display name of the designer.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "thumbnailDataUrl": {
+          "type": "string",
+          "description": "Compact resized JPEG data URL or empty string.",
+          "maxLength": 120000
+        },
+        "loadout": {
+          "type": "object",
+          "description": "Structured CarLoadout configuration."
+        },
+        "customFileHash": {
+          "type": "string",
+          "description": "Optional SHA-256 hash referencing a locally deduplicated 3D file.",
+          "maxLength": 128
+        },
+        "customFileName": {
+          "type": "string",
+          "description": "Optional original 3D filename.",
+          "maxLength": 120
+        },
+        "yawOffsetDeg": {
+          "type": "number",
+          "description": "Yaw rotation offset in degrees (0..360)."
+        },
+        "colorMode": {
+          "type": "string",
+          "enum": ["auto", "full", "original"],
+          "description": "Color mapping mode for custom 3D car models."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "authorName",
+        "thumbnailDataUrl",
+        "loadout",
+        "yawOffsetDeg",
+        "colorMode",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CommunityCar": {
+      "title": "CommunityCar",
+      "description": "A publicly shared car design with preview image and share code in the Community Gallery (contains zero PII).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the publisher.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the published car.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Public in-game display name of the author.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "thumbnailDataUrl": {
+          "type": "string",
+          "description": "Compact resized JPEG data URL or empty string.",
+          "maxLength": 120000
+        },
+        "loadout": {
+          "type": "object",
+          "description": "Structured CarLoadout configuration."
+        },
+        "customFileHash": {
+          "type": "string",
+          "description": "Optional SHA-256 hash referencing a locally deduplicated 3D file.",
+          "maxLength": 128
+        },
+        "customFileName": {
+          "type": "string",
+          "description": "Optional original 3D filename.",
+          "maxLength": 120
+        },
+        "yawOffsetDeg": {
+          "type": "number",
+          "description": "Yaw rotation offset in degrees (0..360)."
+        },
+        "colorMode": {
+          "type": "string",
+          "enum": ["auto", "full", "original"],
+          "description": "Color mapping mode for custom 3D car models."
+        },
+        "shareCode": {
+          "type": "string",
+          "description": "Portable RL-... share code for offline importing.",
+          "minLength": 3,
+          "maxLength": 1200
+        },
+        "downloads": {
+          "type": "number",
+          "description": "Monotonic download counter."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when published."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "authorName",
+        "thumbnailDataUrl",
+        "loadout",
+        "yawOffsetDeg",
+        "colorMode",
+        "shareCode",
+        "downloads",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RingsProgress": {
+      "title": "RingsProgress",
+      "description": "Private 100-level Rings Mode progress record for a signed-in user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "highestLevel": {
+          "type": "number",
+          "description": "Highest unlocked level (1..100)."
+        },
+        "completedLevels": {
+          "type": "object",
+          "description": "Map of completed level numbers to best completion time in seconds."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": ["ownerId", "highestLevel", "completedLevels", "updatedAt"]
+    },
+    "FriendProfile": {
+      "title": "FriendProfile",
+      "description": "Public non-PII friend directory record keyed by Firebase Auth UID for friend-code lookup.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the player.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public in-game display name.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "friendCode": {
+          "type": "string",
+          "description": "6-character uppercase friend lookup code.",
+          "pattern": "^[A-HJ-NP-Z2-9]{6}$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": ["ownerId", "displayName", "friendCode", "updatedAt"]
+    },
+    "FriendEntry": {
+      "title": "FriendEntry",
+      "description": "A saved friend entry inside a user's private friends list.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the list owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "friendUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the added friend.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Friend's display name.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "friendCode": {
+          "type": "string",
+          "description": "Friend's 6-character code.",
+          "pattern": "^[A-HJ-NP-Z2-9]{6}$"
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when added."
+        }
+      },
+      "required": ["ownerId", "friendUid", "displayName", "friendCode", "addedAt"]
+    },
+    "RoomInvite": {
+      "title": "RoomInvite",
+      "description": "Direct online match invite sent between friends.",
+      "type": "object",
+      "properties": {
+        "fromUid": {
+          "type": "string",
+          "description": "Sender Firebase Auth UID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromName": {
+          "type": "string",
+          "description": "Sender display name.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "toUid": {
+          "type": "string",
+          "description": "Recipient Firebase Auth UID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomCode": {
+          "type": "string",
+          "description": "6-character online room code.",
+          "pattern": "^[A-HJ-NP-Z2-9]{6}$"
+        },
+        "roomMode": {
+          "type": "string",
+          "enum": ["public", "private"],
+          "description": "Type of online server room."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when invite was sent."
+        }
+      },
+      "required": ["fromUid", "fromName", "toUid", "roomCode", "roomMode", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/savedCars/{carId}": {
+      "schema": { "$ref": "#/entities/SavedCar" },
+      "description": "User's private saved Garage car designs with preview images."
+    },
+    "/users/{userId}/progress/{progressId}": {
+      "schema": { "$ref": "#/entities/RingsProgress" },
+      "description": "User's private Rings Mode 100-level progress document."
+    },
+    "/users/{userId}/friends/{friendUid}": {
+      "schema": { "$ref": "#/entities/FriendEntry" },
+      "description": "User's private friends list."
+    },
+    "/friendProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/FriendProfile" },
+      "description": "Non-PII friend directory records for looking up friends by code."
+    },
+    "/roomInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/RoomInvite" },
+      "description": "Online server room invites addressed to specific friend UIDs."
+    },
+    "/communityCars/{carId}": {
+      "schema": { "$ref": "#/entities/CommunityCar" },
+      "description": "Public Community Gallery catalog containing non-PII shared car designs and preview thumbnails."
+    }
+  }
+}

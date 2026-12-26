@@ -45,6 +45,8 @@ interface PlayPanelProps {
   onOpenFriends: () => void;
   onUpdateRegion?: (region: string) => void;
   onSaveSeason?: (season: SeasonState) => void;
+  onOpenRings?: () => void;
+  onOpenOnline?: (tab?: 'public' | 'private' | 'friends') => void;
 }
 
 const REGIONS = ['EUROPE', 'US-EAST', 'US-WEST', 'MIDDLE EAST', 'ASIA-EAST', 'OCEANIA'];
@@ -72,6 +74,7 @@ const COMP_CARDS = [
 
 export function PlayPanel({
   stats,
+  options,
   onBack,
   onOpenTraining,
   onStartMatch,
@@ -79,7 +82,10 @@ export function PlayPanel({
   onOpenFriends,
   onUpdateRegion,
   onSaveSeason,
+  onOpenRings,
+  onOpenOnline,
 }: PlayPanelProps) {
+  const isAr = options.language === 'ar';
   const [view, setView] = useState<PlayView>('hub');
   const [multiSelect, setMultiSelect] = useState(false);
   const [selectedCasual, setSelectedCasual] = useState<string[]>(['casual_2v2']);
@@ -236,7 +242,7 @@ export function PlayPanel({
               </svg>
               <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 to-transparent text-left">
                 <div className="font-display font-black text-xl tracking-wider uppercase text-white">
-                  CASUAL
+                  {isAr ? 'مباراة عادية' : 'CASUAL'}
                 </div>
               </div>
             </button>
@@ -258,7 +264,7 @@ export function PlayPanel({
               </svg>
               <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 to-transparent text-left">
                 <div className="font-display font-black text-xl tracking-wider uppercase text-white">
-                  COMPETITIVE
+                  {isAr ? 'تنافسي' : 'COMPETITIVE'}
                 </div>
               </div>
             </button>
@@ -282,7 +288,7 @@ export function PlayPanel({
                   STARTS IN: 14 MINUTES
                 </div>
                 <div className="font-display font-black text-xl tracking-wider uppercase text-white leading-tight">
-                  TOURNAMENTS
+                  {isAr ? 'البطولات' : 'TOURNAMENTS'}
                 </div>
               </div>
             </button>
@@ -300,7 +306,7 @@ export function PlayPanel({
               </div>
               <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 to-transparent text-left">
                 <div className="font-display font-black text-xl tracking-wider uppercase text-white">
-                  TRAINING
+                  {isAr ? 'التدريب' : 'TRAINING'}
                 </div>
               </div>
             </button>
@@ -318,28 +324,68 @@ export function PlayPanel({
               </div>
               <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 to-transparent text-left">
                 <div className="font-display font-black text-xl tracking-wider uppercase text-white">
-                  PLAY OFFLINE
+                  {isAr ? 'لعب أوفلاين' : 'PLAY OFFLINE'}
                 </div>
               </div>
             </button>
 
-            {/* PRIVATE MATCH */}
+            {/* RINGS MODE (100 LEVELS) */}
             <button
-              onClick={() => setView('private')}
-              className="relative h-[168px] border border-orange-400/50 hover:border-white overflow-hidden group cursor-pointer transition-transform hover:scale-[1.02]"
+              onClick={onOpenRings}
+              className="relative h-[168px] border-2 border-cyan-300/80 hover:border-white shadow-[0_0_24px_rgba(34,211,238,0.45)] overflow-hidden group cursor-pointer transition-transform hover:scale-[1.02]"
               style={{
-                background: 'linear-gradient(135deg, #1e1b4b 0%, #7c2d12 58%, #f59e0b 100%)',
+                background: 'linear-gradient(135deg, #0e7490 0%, #06b6d4 52%, #082f49 100%)',
               }}
             >
+              <div className="absolute top-0 left-1/2 -translate-x-1/2 px-3 py-0.5 bg-cyan-300 text-[#04182f] text-[9px] font-display font-black tracking-widest uppercase shadow z-10">
+                {isAr ? '100 مستوى' : '100 LEVELS'}
+              </div>
               <div className="absolute inset-0 flex items-center justify-center">
-                <Shield className="w-20 h-20 text-amber-300 drop-shadow-[0_0_18px_rgba(251,191,36,0.7)]" />
+                <div className="w-20 h-20 rounded-full border-[10px] border-cyan-200 shadow-[0_0_22px_rgba(34,211,238,0.9)]" />
               </div>
               <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 to-transparent text-left">
                 <div className="font-display font-black text-xl tracking-wider uppercase text-white">
-                  PRIVATE MATCH
+                  {isAr ? 'مرحلة الحلقات' : 'RINGS MODE'}
                 </div>
               </div>
             </button>
+
+            {/* ONLINE PUBLIC & PRIVATE SERVERS */}
+            <div className="col-span-2 md:col-span-3 grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <button
+                onClick={() => (onOpenOnline ? onOpenOnline('public') : setView('private'))}
+                className="relative h-[132px] border-2 border-emerald-300/75 hover:border-white overflow-hidden group cursor-pointer transition-transform hover:scale-[1.01]"
+                style={{
+                  background: 'linear-gradient(135deg, #065f46 0%, #0284c7 62%, #0c2c52 100%)',
+                }}
+              >
+                <div className="absolute inset-0 flex items-center justify-center opacity-80">
+                  <Globe className="w-14 h-14 text-emerald-200 drop-shadow-[0_0_18px_rgba(110,231,183,0.7)]" />
+                </div>
+                <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 to-transparent text-left">
+                  <div className="font-display font-black text-base tracking-wider uppercase text-white">
+                    {isAr ? 'سيرفر عام (دخول مباشر بدون كود)' : 'PUBLIC SERVER (INSTANT JOIN)'}
+                  </div>
+                </div>
+              </button>
+
+              <button
+                onClick={() => (onOpenOnline ? onOpenOnline('private') : setView('private'))}
+                className="relative h-[132px] border border-orange-400/60 hover:border-white overflow-hidden group cursor-pointer transition-transform hover:scale-[1.01]"
+                style={{
+                  background: 'linear-gradient(135deg, #1e1b4b 0%, #7c2d12 58%, #f59e0b 100%)',
+                }}
+              >
+                <div className="absolute inset-0 flex items-center justify-center opacity-80">
+                  <Shield className="w-14 h-14 text-amber-300 drop-shadow-[0_0_18px_rgba(251,191,36,0.7)]" />
+                </div>
+                <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 to-transparent text-left">
+                  <div className="font-display font-black text-base tracking-wider uppercase text-white">
+                    {isAr ? 'سيرفر خاص (بالكود)' : 'PRIVATE SERVER (CODE)'}
+                  </div>
+                </div>
+              </button>
+            </div>
           </div>
         )}
 
@@ -937,7 +983,7 @@ export function PlayPanel({
                 <span className="inline-flex w-4 h-4 rounded-full bg-amber-400 text-[9px] font-black items-center justify-center text-slate-950">
                   Y
                 </span>
-                QUICK PLAY
+                {isAr ? 'لعب سريع' : 'QUICK PLAY'}
               </button>
             )}
             {(view === 'casual' || view === 'competitive') && (
@@ -950,13 +996,13 @@ export function PlayPanel({
                       : 'bg-[#091528]/90 text-slate-200 border-sky-400/40 hover:border-white'
                   }`}
                 >
-                  MULTIPLE SELECTION {multiSelect ? 'ON' : ''}
+                  {isAr ? `اختيار متعدد ${multiSelect ? 'مفعّل' : ''}` : `MULTIPLE SELECTION ${multiSelect ? 'ON' : ''}`}
                 </button>
                 <button
                   onClick={view === 'casual' ? launchCasual : launchComp}
                   className="flex items-center gap-2 px-4 py-1 text-xs font-display font-black uppercase tracking-wider text-[#07203d] bg-gradient-to-r from-emerald-300 to-sky-200 border border-white cursor-pointer"
                 >
-                  FIND MATCH
+                  {isAr ? 'ابدأ المباراة' : 'FIND MATCH'}
                 </button>
               </>
             )}

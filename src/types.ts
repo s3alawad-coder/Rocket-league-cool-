@@ -74,9 +74,10 @@ export type MatchPlaylist =
   | 'training_striker'
   | 'training_goalie'
   | 'training_aerial'
-  | 'training_custom';
+  | 'training_custom'
+  | 'rings';
 
-export type GameModeKind = 'match' | 'freeplay' | 'training';
+export type GameModeKind = 'match' | 'freeplay' | 'training' | 'rings';
 export type TrainingType = 'striker' | 'goalie' | 'aerial' | 'tutorial';
 export type MutatorType = 'standard' | 'hoops' | 'rumble' | 'dropshot' | 'snowday';
 
@@ -94,6 +95,7 @@ export interface MatchConfig {
   tournamentRound?: number; // 1 = QF, 2 = SF, 3 = Final
   seasonWeek?: number;
   trainingPack?: TrainingPack;
+  ringsLevel?: number; // 1..100
 }
 
 export interface SeasonTeam {
@@ -243,12 +245,23 @@ export interface HudState {
     madeCount: number;
     attemptStatus: 'active' | 'success' | 'fail';
   } | null;
+  rings?: {
+    level: number;
+    passed: number;
+    total: number;
+    timerSec: number;
+  } | null;
   matchTitle: string;
   kind: GameModeKind;
   mutator: MutatorType;
   rumbleReady: boolean;
   rumbleName: string;
   fpsNotice?: string;
+  onlineInfo?: {
+    mode: 'public' | 'private';
+    code: string;
+    playerCount: number;
+  } | null;
 }
 
 export interface MatchSummary {
@@ -264,6 +277,9 @@ export interface MatchSummary {
   isTraining: boolean;
   trainingMade?: number;
   trainingTotal?: number;
+  isRings?: boolean;
+  ringsLevel?: number;
+  ringsTimeSec?: number;
   isTournament?: boolean;
   tournamentRound?: number;
   matchTitle: string;

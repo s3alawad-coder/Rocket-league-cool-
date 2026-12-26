@@ -15,6 +15,9 @@ interface MainMenuProps {
   onOpenNews: () => void;
   onClaimChallenge: (id: string, credits: number, xp: number) => void;
   onOpenFriends: () => void;
+  onOpenRings?: () => void;
+  onOpenGallery?: (tab?: 'saved' | 'community') => void;
+  onOpenOnline?: (tab?: 'public' | 'private' | 'friends') => void;
 }
 
 const DiamondDot = () => (
@@ -41,6 +44,9 @@ export function MainMenu({
   onOpenNews,
   onClaimChallenge,
   onOpenFriends,
+  onOpenRings,
+  onOpenGallery,
+  onOpenOnline,
 }: MainMenuProps) {
   const [selectedIdx, setSelectedIdx] = useState(1); // PLAY highlighted by default
   const [quitPrompt, setQuitPrompt] = useState(false);
@@ -60,7 +66,7 @@ export function MainMenu({
   }[] = [
     {
       id: 'event',
-      label: isAr ? 'روكيت رايفالري' : 'ROCKET RIVALRY',
+      label: 'ROCKET LEAGUE',
       accent: 'event',
       onClick: () => onNavigate('event'),
     },
@@ -71,6 +77,13 @@ export function MainMenu({
       accent: 'play',
       diamond: true,
       onClick: () => onNavigate('play'),
+    },
+    {
+      id: 'online',
+      label: isAr ? 'لعب أونلاين' : 'ONLINE PLAY',
+      subtitle: isAr ? 'عام • خاص بالكود • أصدقاء' : 'PUBLIC • PRIVATE • FRIENDS',
+      diamond: true,
+      onClick: () => onOpenOnline?.('public'),
     },
     {
       id: 'shop',
@@ -135,7 +148,7 @@ export function MainMenu({
         </button>
       </div>
 
-      {/* === LEFT COLUMN: ROCKET RIVALRY LEGENDS Logo + Exact 9 Menu Items === */}
+      {/* === LEFT COLUMN: ROCKET LEAGUE Logo + Exact 9 Menu Items === */}
       <div className="fixed left-4 sm:left-6 top-7 flex flex-col w-[225px] sm:w-[248px] pointer-events-auto">
         {/* Golden-Blue Event Logo matching IMG_1200 */}
         <button
@@ -156,10 +169,7 @@ export function MainMenu({
               style={{ transform: 'skewX(6deg)' }}
             >
               <span className="font-display font-black text-base tracking-[0.14em] leading-none text-white drop-shadow">
-                ROCKET <span className="text-sky-300">RIVALRY</span>
-              </span>
-              <span className="font-display font-black text-[11px] tracking-[0.28em] text-amber-300 mt-0.5 leading-none">
-                LEGENDS
+                ROCKET <span className="text-sky-300">LEAGUE</span>
               </span>
             </div>
           </div>
@@ -280,7 +290,7 @@ export function MainMenu({
           </svg>
 
           <div className="absolute top-2 left-2.5 text-[10px] font-display font-bold tracking-widest uppercase text-amber-200">
-            {promoSlide === 0 ? 'ROCKET RIVALRY' : 'CHAMPIONS FIELD'}
+            {promoSlide === 0 ? 'ROCKET LEAGUE' : 'CHAMPIONS FIELD'}
           </div>
 
           {/* Bottom progress strip (4/6) */}
@@ -324,17 +334,31 @@ export function MainMenu({
         >
           <div className="py-2 px-3 text-center border-b border-sky-300/25">
             <div className="font-display font-black text-base tracking-[0.14em] text-sky-100 leading-none">
-              TRAINING
+              {isAr ? 'التدريب' : 'TRAINING'}
             </div>
             <div className="font-display font-semibold text-[10px] tracking-[0.22em] text-sky-300/90 leading-tight mt-0.5">
-              CHALLENGES
+              {isAr ? 'التحديات' : 'CHALLENGES'}
             </div>
           </div>
 
-          <div className="p-2.5 flex flex-col gap-2.5 text-[10.5px] leading-snug text-slate-100">
+          <div className="p-2.5 flex flex-col gap-2 text-[10.5px] leading-snug text-slate-100">
+            <button
+              onClick={onOpenRings}
+              className="w-full py-2 px-2 bg-gradient-to-r from-cyan-500 to-sky-400 hover:brightness-110 text-[#04182f] font-display font-black text-[11px] tracking-wider uppercase cursor-pointer shadow"
+            >
+              {isAr ? 'مرحلة الحلقات (100 مستوى)' : 'RINGS MODE (100 LEVELS)'}
+            </button>
+
+            <button
+              onClick={() => onOpenGallery?.('community')}
+              className="w-full py-1.5 px-2 bg-amber-500/90 hover:bg-amber-400 text-slate-950 font-display font-black text-[10.5px] tracking-wider uppercase cursor-pointer"
+            >
+              {isAr ? 'معرض السيارات / الموقع' : 'COMMUNITY GALLERY'}
+            </button>
+
             {/* Challenge 1 */}
             <div>
-              <p>Complete the Basic Tutorial in the Training Playlist</p>
+              <p>{isAr ? 'أكمل التدريب الأساسي' : 'Complete the Basic Tutorial in the Training Playlist'}</p>
               <div className="mt-1 flex items-center gap-1.5">
                 <div className="flex-1 h-1.5 bg-slate-950/70">
                   <div
@@ -348,23 +372,7 @@ export function MainMenu({
               </div>
             </div>
 
-            {/* Challenge 2 */}
-            <div>
-              <p>Complete Goalie Training in the Training playlist at Rookie difficulty</p>
-              <div className="mt-1 flex items-center gap-1.5">
-                <div className="flex-1 h-1.5 bg-slate-950/70">
-                  <div
-                    className="h-full bg-sky-400"
-                    style={{ width: stats.goalieRookieDone ? '100%' : '0%' }}
-                  />
-                </div>
-                <span className="font-mono-num text-[9.5px] text-sky-200">
-                  {stats.goalieRookieDone ? '1/1' : '0/1'}
-                </span>
-              </div>
-            </div>
-
-            {/* Challenge 3 (READY TO CLAIM green check matching IMG_1200!) */}
+            {/* Challenge 3 */}
             <button
               onClick={() => {
                 if (!c3Claimed) onClaimChallenge('play_5_online', 250, 500);
@@ -372,12 +380,18 @@ export function MainMenu({
               className="text-left group cursor-pointer"
             >
               <p className="group-hover:text-white transition">
-                Play 5 Online Matches in the 2v2 or 3v3 Playlist
+                {isAr ? 'العب 5 مباريات في طور 2v2 أو 3v3' : 'Play 5 Online Matches in the 2v2 or 3v3 Playlist'}
               </p>
               <div className="mt-1 flex items-center gap-1 text-[9.5px] font-display font-bold tracking-wider uppercase">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                 <span className={c3Claimed ? 'text-sky-300' : 'text-emerald-300'}>
-                  {c3Claimed ? 'CLAIMED (+250 CR)' : 'READY TO CLAIM'}
+                  {c3Claimed
+                    ? isAr
+                      ? 'تم الاستلام (+250)'
+                      : 'CLAIMED (+250 CR)'
+                    : isAr
+                    ? 'جاهز للاستلام'
+                    : 'READY TO CLAIM'}
                 </span>
               </div>
             </button>
@@ -386,7 +400,7 @@ export function MainMenu({
               onClick={onOpenChallenges}
               className="mt-0.5 w-full py-1.5 bg-[#0e2a4f] hover:bg-sky-500/40 border border-sky-300/40 hover:border-white text-[10.5px] font-display font-bold tracking-[0.16em] uppercase text-white transition cursor-pointer"
             >
-              VIEW CHALLENGES
+              {isAr ? 'عرض التحديات' : 'VIEW CHALLENGES'}
             </button>
           </div>
         </div>
@@ -404,7 +418,7 @@ export function MainMenu({
           className="font-display font-black text-[11px] tracking-[0.22em] text-amber-200 uppercase"
           style={{ writingMode: 'vertical-rl', textOrientation: 'mixed' }}
         >
-          NEWS
+          {isAr ? 'الأخبار' : 'NEWS'}
         </span>
       </button>
 

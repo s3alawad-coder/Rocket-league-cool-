@@ -5,16 +5,20 @@ import {
   ChallengesModal,
   ClubPanel,
   EventPanel,
-  FriendsModal,
   NewsDrawer,
 } from './components/ExtraModals';
+import { GalleryModal } from './components/GalleryModal';
 import { GameHud } from './components/GameHud';
 import { GaragePanel } from './components/GaragePanel';
 import { MainMenu } from './components/MainMenu';
+import { OnlineModal, OnlineModalTab } from './components/OnlineModal';
 import { OptionsPanel } from './components/OptionsPanel';
 import { PlayPanel } from './components/PlayPanel';
+import { RingsModal } from './components/RingsModal';
 import { ItemShopPanel, RocketPassPanel } from './components/ShopPassPanels';
 import { TrainingPanel } from './components/TrainingPanel';
+import { onlineClient } from './online/onlineClient';
+import { OnlinePlayerProfile, OnlineRoomSnapshot } from './online/types';
 import { RocketLeagueEngine, VirtualControls } from './game/engine';
 import {
   CarLoadout,
@@ -40,18 +44,64 @@ import {
   saveStats,
   saveUserCustomPack,
 } from './utils/storage';
-import { SUPPORTED_3D_EXTENSIONS } from './game/customCarLoader';
+import {
+  CarMeshRole,
+  CarScanReport,
+  CustomColorMode,
+  SUPPORTED_3D_EXTENSIONS,
+} from './game/customCarLoader';
 import {
   BotSettings,
+  CommunityGalleryItem,
   CustomAssetMeta,
   CustomAssetSlot,
+  DEFAULT_BOT_SLOTS,
+  RingsProgress,
+  SavedCarDesign,
+  SavedCustomAsset,
+  Stored3DFileMeta,
   clearCustomAsset,
+  generateShareCode,
+  getDeduplicatedFile,
   loadBotSettings,
   loadCustomAssetMeta,
+  loadLocalGallery,
+  loadRingsProgress,
+  loadSavedArenas,
+  loadSavedBalls,
+  loadSavedCars,
+  loadStored3DFiles,
+  parseShareCode,
+  putDeduplicatedFile,
+  recordRingsCompletion,
+  registerStored3DFile,
   saveBotSettings,
   saveCustomAsset,
+  saveLocalGallery,
+  saveSavedArenas,
+  saveSavedBalls,
+  saveSavedCars,
   updateCustomAssetMeta,
 } from './utils/customModelStore';
+import {
+  User,
+  auth,
+  onAuthStateChanged,
+  signInWithGoogleAccount,
+  signOutAccount,
+  testFirestoreConnection,
+} from './firebase';
+import {
+  deleteCloudCommunityCar,
+  deleteCloudSavedCar,
+  fetchCloudCommunityCars,
+  fetchCloudRingsProgress,
+  fetchCloudSavedCars,
+  incrementCloudCommunityDownloads,
+  publishCloudCommunityCar,
+  saveCloudRingsProgress,
+  upsertCloudSavedCar,
+} from './utils/cloudSync';
 
 const INITIAL_HUD: HudState = {
   blueScore: 0,
@@ -95,8 +145,24 @@ export default function App() {
   const [summary, setSummary] = useState<MatchSummary | null>(null);
   const [showChallenges, setShowChallenges] = useState(false);
   const [showNews, setShowNews] = useState(false);
-  const [showFriends, setShowFriends] = useState(false);
+  const [showOnlineModal, setShowOnlineModal] = useState(false);
+  const [onlineModalTab, setOnlineModalTab] = useState<OnlineModalTab>('public');
+  const [onlineRoom, setOnlineRoom] = useState<OnlineRoomSnapshot | null>(null);
+  const [onlinePlayerId, setOnlinePlayerId] = useState('');
+  const [onlineError, setOnlineError] = useState<string | null>(null);
+  const onlinePlayerIdRef = useRef('');
+  const onlineInMatchRef = useRef(false);
   const [showCustomStudio, setShowCustomStudio] = useState(false);
+  const [showRingsModal, setShowRingsModal] = useState(false);
+  const [showGalleryModal, setShowGalleryModal] = useState(false);
+  const [galleryInitialTab, setGalleryInitialTab] = useState<'saved' | 'balls' | 'arenas' | 'community'>('saved');
+  const [savedCars, setSavedCars] = useState<SavedCarDesign[]>(() => loadSavedCars());
+  const [savedBalls, setSavedBalls] = useState<SavedCustomAsset[]>(() => loadSavedBalls());
+  const [savedArenas, setSavedArenas] = useState<SavedCustomAsset[]>(() => loadSavedArenas());
+  const [galleryItems, setGalleryItems] = useState<CommunityGalleryItem[]>(() => loadLocalGallery());
+  const [ringsProgress, setRingsProgress] = useState<RingsProgress>(() => loadRingsProgress());
+  const [scanReport, setScanReport] = useState<CarScanReport | null>(null);
+  const [dedupNotice, setDedupNotice] = useState<string | null>(null);
   const [customAssets, setCustomAssets] = useState<Record<CustomAssetSlot, CustomAssetMeta | null>>(() => ({
     player_car: loadCustomAssetMeta('player_car'),
     bot_car: loadCustomAssetMeta('bot_car'),
@@ -105,6 +171,10 @@ export default function App() {
   }));
   const [customErrors, setCustomErrors] = useState<Partial<Record<CustomAssetSlot, string | null>>>({});
   const [botSettings, setBotSettings] = useState<BotSettings>(() => loadBotSettings());
+  const [stored3DFiles, setStored3DFiles] = useState<Stored3DFileMeta[]>(() => loadStored3DFiles());
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
 
   const customCarName =
     customAssets.player_car?.customName || customAssets.player_car?.fileName || null;
@@ -114,6 +184,115 @@ export default function App() {
     screenRef.current = screen;
   }, [screen]);
 
+  const buildOnlineProfile = (): OnlinePlayerProfile => ({
+    name: stats.playerName || 'PLAYER',
+    body: loadout.body,
+    bluePrimary: loadout.bluePrimary,
+    blueAccent: loadout.blueAccent,
+    orangePrimary: loadout.orangePrimary,
+    orangeAccent: loadout.orangeAccent,
+  });
+
+  const openOnline = (tab: OnlineModalTab = 'public') => {
+    setOnlineError(null);
+    setOnlineModalTab(tab);
+    setShowOnlineModal(true);
+  };
+
+  useEffect(() => {
+    const makeOnlineConfig = (room: OnlineRoomSnapshot): MatchConfig => ({
+      playlist: room.mode === 'private' ? 'private_match' : 'casual_3v3',
+      kind: 'match',
+      title: room.mode === 'public' ? 'ONLINE PUBLIC' : `PRIVATE · ${room.code}`,
+      teamSize: 3,
+      difficulty: 'pro',
+      noBots: true,
+      durationSec: 180,
+      arena: 'champions',
+      mutator: 'standard',
+      ranked: false,
+    });
+
+    const launchRoomMatch = (room: OnlineRoomSnapshot, playerId: string) => {
+      onlineInMatchRef.current = true;
+      setShowOnlineModal(false);
+      setSummary(null);
+      setScreen('playing');
+      engineRef.current?.startOnlineMatch(room, playerId, makeOnlineConfig(room), (state) => {
+        onlineClient.sendCarState(state);
+      });
+    };
+
+    const unsub = onlineClient.onMessage((msg) => {
+      if (msg.type === 'room:joined') {
+        onlinePlayerIdRef.current = msg.playerId;
+        setOnlinePlayerId(msg.playerId);
+        setOnlineRoom(msg.room);
+        setOnlineError(null);
+        // Public server jumps straight into the match without waiting for a code!
+        if (msg.room.mode === 'public' || msg.room.phase === 'countdown' || msg.room.phase === 'playing') {
+          launchRoomMatch(msg.room, msg.playerId);
+        }
+      } else if (msg.type === 'room:state') {
+        setOnlineRoom(msg.room);
+        const activePlay = msg.room.phase === 'countdown' || msg.room.phase === 'playing' || msg.room.phase === 'goal';
+        if (activePlay && !onlineInMatchRef.current && onlinePlayerIdRef.current) {
+          launchRoomMatch(msg.room, onlinePlayerIdRef.current);
+        } else if (onlineInMatchRef.current) {
+          engineRef.current?.applyOnlineRoomState(msg.room);
+          if (msg.room.phase === 'playing' && screenRef.current === 'postmatch') {
+            setSummary(null);
+            setScreen('playing');
+          }
+        }
+      } else if (msg.type === 'room:goal') {
+        setOnlineRoom(msg.room);
+        if (onlineInMatchRef.current) {
+          engineRef.current?.triggerOnlineGoal(msg.goal, msg.room);
+        }
+      } else if (msg.type === 'room:ended') {
+        setOnlineRoom(msg.room);
+        if (onlineInMatchRef.current) {
+          const me = msg.room.players.find((p) => p.id === onlinePlayerIdRef.current);
+          const myTeam = me?.team || 'blue';
+          const won =
+            myTeam === 'blue'
+              ? msg.room.blueScore > msg.room.orangeScore
+              : msg.room.orangeScore > msg.room.blueScore;
+          setSummary({
+            blueScore: msg.room.blueScore,
+            orangeScore: msg.room.orangeScore,
+            won,
+            goalsScored: 0,
+            savesMade: 0,
+            shotsTaken: 0,
+            xpEarned: won ? 220 : 120,
+            creditsEarned: won ? 150 : 75,
+            mmrDelta: 0,
+            isTraining: false,
+            matchTitle: msg.room.mode === 'public' ? 'ONLINE PUBLIC' : `PRIVATE · ${msg.room.code}`,
+            config: makeOnlineConfig(msg.room),
+          });
+          setScreen('postmatch');
+        }
+      } else if (msg.type === 'room:left') {
+        onlineInMatchRef.current = false;
+        setOnlineRoom(null);
+        engineRef.current?.stopOnlineMatch();
+      } else if (msg.type === 'room:error') {
+        setOnlineError(options.language === 'ar' ? msg.messageAr : msg.messageEn);
+      }
+    });
+
+    return () => {
+      unsub();
+    };
+  }, [options.language]);
+
+  useEffect(() => {
+    engineRef.current?.syncPartyShowcaseCars(onlineRoom?.players || [], onlinePlayerId);
+  }, [onlineRoom, onlinePlayerId, screen]);
+
   // Mount persistent Three.js engine once
   useEffect(() => {
     if (!mountRef.current) return;
@@ -122,6 +301,13 @@ export default function App() {
       onMatchEnd: (res) => {
         setSummary(res);
         setScreen('postmatch');
+        if (res.isRings && res.ringsLevel) {
+          const nextRings = recordRingsCompletion(res.ringsLevel, res.ringsTimeSec || 0);
+          setRingsProgress(nextRings);
+          if (auth.currentUser?.uid) {
+            void saveCloudRingsProgress(auth.currentUser.uid, nextRings).catch(() => {});
+          }
+        }
         setStats((prev) => {
           const newXp = prev.xp + res.xpEarned;
           const newLevel = Math.max(prev.level, 1 + Math.floor(newXp / 1000));
@@ -183,6 +369,10 @@ export default function App() {
       },
     });
     engineRef.current = engine;
+    const filesNow = loadStored3DFiles();
+    if (filesNow.length > 0) {
+      engine.preloadStored3DFiles(filesNow);
+    }
 
     return () => {
       engine.dispose();
@@ -190,6 +380,123 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Test Firestore connectivity & track Firebase Google Auth readiness
+  useEffect(() => {
+    void testFirestoreConnection();
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  const refreshCommunityGallery = async () => {
+    setCloudSyncing(true);
+    try {
+      const cloudItems = await fetchCloudCommunityCars();
+      setGalleryItems((prevLocal) => {
+        const mergedMap = new Map<string, CommunityGalleryItem>();
+        cloudItems.forEach((c) => mergedMap.set(c.id, c));
+        prevLocal.forEach((l) => {
+          if (!mergedMap.has(l.id)) mergedMap.set(l.id, l);
+        });
+        const merged = Array.from(mergedMap.values()).sort((a, b) => b.createdAt - a.createdAt);
+        saveLocalGallery(merged);
+        return merged;
+      });
+    } catch {
+      // Keep offline cached gallery if unavailable
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
+
+  // Fetch public community gallery once auth state is settled
+  useEffect(() => {
+    if (!authReady) return;
+    void refreshCommunityGallery();
+  }, [authReady]);
+
+  // Sync user's private saved Garage cars & Rings progress upon sign-in
+  useEffect(() => {
+    const uid = authUser?.uid;
+    if (!authReady || !uid) return;
+    let active = true;
+    (async () => {
+      try {
+        const cloudCars = await fetchCloudSavedCars(uid);
+        if (active && cloudCars.length > 0) {
+          setSavedCars((prevLocal) => {
+            const byId = new Map<string, SavedCarDesign>();
+            cloudCars.forEach((c) => byId.set(c.id, c));
+            prevLocal.forEach((l) => {
+              if (!byId.has(l.id)) byId.set(l.id, l);
+            });
+            const merged = Array.from(byId.values()).sort((a, b) => b.createdAt - a.createdAt);
+            saveSavedCars(merged);
+            engineRef.current?.setSavedCars(merged);
+            return merged;
+          });
+        }
+      } catch {
+        // Offline cache stays intact
+      }
+      try {
+        const cloudRings = await fetchCloudRingsProgress(uid);
+        if (active && cloudRings) {
+          setRingsProgress((prev) => {
+            const mergedCompleted: Record<number, number> = { ...prev.completedLevels };
+            Object.entries(cloudRings.completedLevels).forEach(([k, v]) => {
+              const lvl = Number(k);
+              if (!Number.isFinite(lvl) || typeof v !== 'number') return;
+              mergedCompleted[lvl] = mergedCompleted[lvl] ? Math.min(mergedCompleted[lvl], v) : v;
+            });
+            const merged: RingsProgress = {
+              highestLevel: Math.max(prev.highestLevel, cloudRings.highestLevel),
+              completedLevels: mergedCompleted,
+            };
+            try {
+              localStorage.setItem('rl_rings_progress_v1', JSON.stringify(merged));
+            } catch {
+              // ignore
+            }
+            return merged;
+          });
+        }
+      } catch {
+        // Offline cache stays intact
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [authReady, authUser?.uid]);
+
+  const handleSignIn = async () => {
+    try {
+      await signInWithGoogleAccount();
+    } catch {
+      // Popup closed or blocked
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await signOutAccount();
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDeleteCommunityItem = (id: string) => {
+    const next = galleryItems.filter((g) => g.id !== id);
+    setGalleryItems(next);
+    saveLocalGallery(next);
+    if (authUser?.uid) {
+      void deleteCloudCommunityCar(id).catch(() => {});
+    }
+  };
 
   const navigate = (next: Screen) => {
     engineRef.current?.playUiClick();
@@ -202,6 +509,8 @@ export default function App() {
     setLoadout(next);
     saveLoadout(next);
     engineRef.current?.setLoadout(next);
+    const rep = engineRef.current?.getCustomCarScanReport() || null;
+    if (rep) setScanReport(rep);
   };
 
   const handleSavePreset = (name: string) => {
@@ -420,14 +729,42 @@ export default function App() {
         }));
         return;
       }
+      const savedRes = await saveCustomAsset(slot, buffer, {
+        fileName: file.name,
+        customName: nextName,
+        yawOffsetDeg: 0,
+        scale,
+        colorMode: existing?.colorMode || 'auto',
+        meshOverrides: {},
+      });
       const meta: CustomAssetMeta = {
         fileName: file.name,
         customName: nextName,
         yawOffsetDeg: 0,
         scale,
+        fileHash: savedRes.hash,
+        colorMode: existing?.colorMode || 'auto',
+        meshOverrides: {},
+        deduplicated: savedRes.deduplicated,
       };
-      await saveCustomAsset(slot, buffer, meta);
       setCustomAssets((prev) => ({ ...prev, [slot]: meta }));
+      setStored3DFiles(loadStored3DFiles());
+      if (slot === 'player_car' || slot === 'bot_car') {
+        void engineRef.current?.cacheCustomFileTemplate(savedRes.hash, buffer, file.name);
+      }
+      if (slot === 'player_car') {
+        setScanReport(engineRef.current?.getCustomCarScanReport() || null);
+      }
+      setDedupNotice(
+        savedRes.deduplicated
+          ? options.language === 'ar'
+            ? '♻️ هذا الملف محفوظ مسبقاً بدون إنترنت — لم يتم تكراره!'
+            : '♻️ Identical file already saved offline — no duplicate stored!'
+          : options.language === 'ar'
+          ? '✓ تم حفظ الملف بدون إنترنت مرة واحدة (بصمة SHA-256 فريدة).'
+          : '✓ Saved offline once using SHA-256 deduplication.'
+      );
+      setTimeout(() => setDedupNotice(null), 4000);
     } catch {
       setCustomErrors((prev) => ({ ...prev, [slot]: 'Failed to import 3D file.' }));
     }
@@ -462,14 +799,404 @@ export default function App() {
   const handleResetAsset = async (slot: CustomAssetSlot) => {
     setCustomErrors((prev) => ({ ...prev, [slot]: null }));
     setCustomAssets((prev) => ({ ...prev, [slot]: null }));
+    if (slot === 'player_car') setScanReport(null);
     await clearCustomAsset(slot);
     await engineRef.current?.setCustomAsset(slot, null);
+  };
+
+  const handleChangeColorSettings = (
+    slot: 'player_car' | 'bot_car',
+    mode: CustomColorMode,
+    meshOverrides?: Record<string, CarMeshRole>
+  ) => {
+    const updated = updateCustomAssetMeta(slot, {
+      colorMode: mode,
+      ...(meshOverrides ? { meshOverrides } : {}),
+    });
+    if (updated) {
+      setCustomAssets((prev) => ({ ...prev, [slot]: updated }));
+    }
+    const report = engineRef.current?.setCustomColorSettings(slot, mode, meshOverrides) || null;
+    if (slot === 'player_car') setScanReport(report);
   };
 
   const handleChangeBotSettings = (next: BotSettings) => {
     setBotSettings(next);
     saveBotSettings(next);
     engineRef.current?.setBotSettings(next);
+  };
+
+  const handleImportBotSlotFile = async (slotId: string, file: File) => {
+    setCustomErrors((prev) => ({ ...prev, bot_car: null }));
+    const parts = file.name.toLowerCase().split('.');
+    const ext = parts.length > 1 ? parts[parts.length - 1] : '';
+    const allowed: readonly string[] = SUPPORTED_3D_EXTENSIONS;
+    if (!allowed.includes(ext)) {
+      setCustomErrors((prev) => ({
+        ...prev,
+        bot_car: `Unsupported (.${ext || '?'}). Use: GLB, GLTF, FBX, OBJ, STL, DAE, PLY, 3MF, USDZ, AMF, WRL, VRML, VTK.`,
+      }));
+      return;
+    }
+    try {
+      const buffer = await file.arrayBuffer();
+      const savedRes = await putDeduplicatedFile(buffer);
+      const ok = await engineRef.current?.cacheCustomFileTemplate(savedRes.hash, buffer, file.name);
+      if (!ok) {
+        setCustomErrors((prev) => ({
+          ...prev,
+          bot_car: `Could not parse ${file.name}. Check that it is a valid 3D file.`,
+        }));
+        return;
+      }
+      const nextFiles = registerStored3DFile(savedRes.hash, file.name, savedRes.sizeBytes);
+      setStored3DFiles(nextFiles);
+
+      const currentSlots = botSettings.slots && botSettings.slots.length > 0 ? botSettings.slots : DEFAULT_BOT_SLOTS;
+      const updatedSlots = currentSlots.map((s) =>
+        s.slotId === slotId
+          ? {
+              ...s,
+              customFileHash: savedRes.hash,
+              customFileName: file.name,
+              customYawDeg: 0,
+              savedCarId: undefined,
+              useSharedCustomBot: false,
+            }
+          : s
+      );
+      handleChangeBotSettings({ ...botSettings, slots: updatedSlots });
+      setDedupNotice(
+        savedRes.deduplicated
+          ? options.language === 'ar'
+            ? `♻️ تم تعيين "${file.name}" للروبوت (محفوظ مسبقاً بدون تكرار!)`
+            : `♻️ Assigned "${file.name}" (already stored offline — no duplicate!)`
+          : options.language === 'ar'
+            ? `✓ تم حفظ وتعيين "${file.name}" للروبوت مرة واحدة بدون إنترنت.`
+            : `✓ Saved & assigned "${file.name}" to bot offline (deduplicated).`
+      );
+      setTimeout(() => setDedupNotice(null), 4000);
+    } catch {
+      setCustomErrors((prev) => ({ ...prev, bot_car: 'Failed to import bot 3D file.' }));
+    }
+  };
+
+  const handleStartRingsLevel = (level: number) => {
+    setShowRingsModal(false);
+    handleStartMatch({
+      playlist: 'rings',
+      kind: 'rings',
+      title: options.language === 'ar' ? `مرحلة الحلقات · مستوى ${level}` : `RINGS · LEVEL ${level}`,
+      teamSize: 1,
+      difficulty: 'pro',
+      durationSec: 0,
+      arena: 'champions',
+      mutator: 'standard',
+      ranked: false,
+      ringsLevel: level,
+    });
+  };
+
+  const handleSaveCarDesign = (name: string, thumbnailDataUrl: string) => {
+    const pMeta = customAssets.player_car;
+    const design: SavedCarDesign = {
+      id: `car_${Date.now()}`,
+      name,
+      thumbnailDataUrl,
+      loadout: { ...loadout },
+      customFileHash: pMeta?.fileHash,
+      customFileName: pMeta?.fileName,
+      yawOffsetDeg: pMeta?.yawOffsetDeg || 0,
+      colorMode: pMeta?.colorMode || 'auto',
+      meshOverrides: pMeta?.meshOverrides || {},
+      authorName: stats.playerName || 'PLAYER 1',
+      createdAt: Date.now(),
+    };
+    const next = [design, ...savedCars];
+    setSavedCars(next);
+    saveSavedCars(next);
+    engineRef.current?.setSavedCars(next);
+    engineRef.current?.playUiClick();
+    if (authUser?.uid) {
+      void upsertCloudSavedCar(authUser.uid, design).catch(() => {});
+    }
+  };
+
+  const handleEquipSavedCar = async (car: SavedCarDesign) => {
+    handleLoadoutChange(car.loadout);
+    if (car.customFileHash) {
+      const buf = await getDeduplicatedFile(car.customFileHash);
+      if (buf) {
+        await engineRef.current?.setCustomAsset(
+          'player_car',
+          buf,
+          car.customFileName || 'car.glb',
+          car.yawOffsetDeg,
+          1,
+          car.name
+        );
+        const rep = engineRef.current?.setCustomColorSettings(
+          'player_car',
+          car.colorMode,
+          car.meshOverrides
+        );
+        setScanReport(rep || null);
+        const nextMeta: CustomAssetMeta = {
+          fileName: car.customFileName || 'car.glb',
+          customName: car.name,
+          yawOffsetDeg: car.yawOffsetDeg,
+          scale: 1,
+          fileHash: car.customFileHash,
+          colorMode: car.colorMode,
+          meshOverrides: car.meshOverrides,
+        };
+        updateCustomAssetMeta('player_car', nextMeta);
+        setCustomAssets((prev) => ({ ...prev, player_car: nextMeta }));
+      }
+    } else {
+      await engineRef.current?.setCustomAsset('player_car', null);
+      setScanReport(null);
+    }
+  };
+
+  const handleDeleteSavedCar = (id: string) => {
+    const next = savedCars.filter((c) => c.id !== id);
+    setSavedCars(next);
+    saveSavedCars(next);
+    engineRef.current?.setSavedCars(next);
+    if (authUser?.uid) {
+      void deleteCloudSavedCar(authUser.uid, id).catch(() => {});
+    }
+  };
+
+  const handleUpdateSavedCar = (id: string, patch: { name?: string; thumbnailDataUrl?: string }) => {
+    let updatedDesign: SavedCarDesign | null = null;
+    const next = savedCars.map((c) => {
+      if (c.id !== id) return c;
+      updatedDesign = {
+        ...c,
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.thumbnailDataUrl !== undefined ? { thumbnailDataUrl: patch.thumbnailDataUrl } : {}),
+      };
+      return updatedDesign;
+    });
+    setSavedCars(next);
+    saveSavedCars(next);
+    engineRef.current?.setSavedCars(next);
+    if (updatedDesign && authUser?.uid) {
+      void upsertCloudSavedCar(authUser.uid, updatedDesign).catch(() => {});
+    }
+  };
+
+  const handleSaveBallAsset = (name: string, thumbnailDataUrl: string) => {
+    const bMeta = customAssets.ball;
+    if (!bMeta?.fileHash) return;
+    const item: SavedCustomAsset = {
+      id: `ball_${Date.now()}`,
+      kind: 'ball',
+      name,
+      thumbnailDataUrl,
+      fileHash: bMeta.fileHash,
+      fileName: bMeta.fileName || 'ball.glb',
+      yawOffsetDeg: bMeta.yawOffsetDeg || 0,
+      scale: 1,
+      createdAt: Date.now(),
+    };
+    const next = [item, ...savedBalls];
+    setSavedBalls(next);
+    saveSavedBalls(next);
+    const updatedMeta = updateCustomAssetMeta('ball', { customName: name });
+    if (updatedMeta) setCustomAssets((prev) => ({ ...prev, ball: updatedMeta }));
+    engineRef.current?.setCustomAssetLabel('ball', name);
+    engineRef.current?.playUiClick();
+  };
+
+  const handleEquipSavedBall = async (item: SavedCustomAsset) => {
+    const buf = await getDeduplicatedFile(item.fileHash);
+    if (!buf) return;
+    await engineRef.current?.setCustomAsset('ball', buf, item.fileName, item.yawOffsetDeg, 1, item.name);
+    const nextMeta: CustomAssetMeta = {
+      fileName: item.fileName,
+      customName: item.name,
+      yawOffsetDeg: item.yawOffsetDeg,
+      scale: 1,
+      fileHash: item.fileHash,
+    };
+    updateCustomAssetMeta('ball', nextMeta);
+    setCustomAssets((prev) => ({ ...prev, ball: nextMeta }));
+  };
+
+  const handleUpdateSavedBall = (id: string, patch: { name?: string; thumbnailDataUrl?: string }) => {
+    const next = savedBalls.map((b) =>
+      b.id === id
+        ? {
+            ...b,
+            ...(patch.name !== undefined ? { name: patch.name } : {}),
+            ...(patch.thumbnailDataUrl !== undefined ? { thumbnailDataUrl: patch.thumbnailDataUrl } : {}),
+          }
+        : b
+    );
+    setSavedBalls(next);
+    saveSavedBalls(next);
+  };
+
+  const handleDeleteSavedBall = (id: string) => {
+    const next = savedBalls.filter((b) => b.id !== id);
+    setSavedBalls(next);
+    saveSavedBalls(next);
+  };
+
+  const handleSaveArenaAsset = (name: string, thumbnailDataUrl: string) => {
+    const aMeta = customAssets.arena;
+    if (!aMeta?.fileHash) return;
+    const item: SavedCustomAsset = {
+      id: `arena_${Date.now()}`,
+      kind: 'arena',
+      name,
+      thumbnailDataUrl,
+      fileHash: aMeta.fileHash,
+      fileName: aMeta.fileName || 'arena.glb',
+      yawOffsetDeg: aMeta.yawOffsetDeg || 0,
+      scale: aMeta.scale || 1,
+      createdAt: Date.now(),
+    };
+    const next = [item, ...savedArenas];
+    setSavedArenas(next);
+    saveSavedArenas(next);
+    const updatedMeta = updateCustomAssetMeta('arena', { customName: name });
+    if (updatedMeta) setCustomAssets((prev) => ({ ...prev, arena: updatedMeta }));
+    engineRef.current?.setCustomAssetLabel('arena', name);
+    engineRef.current?.playUiClick();
+  };
+
+  const handleEquipSavedArena = async (item: SavedCustomAsset) => {
+    const buf = await getDeduplicatedFile(item.fileHash);
+    if (!buf) return;
+    await engineRef.current?.setCustomAsset(
+      'arena',
+      buf,
+      item.fileName,
+      item.yawOffsetDeg,
+      item.scale || 1,
+      item.name
+    );
+    const nextMeta: CustomAssetMeta = {
+      fileName: item.fileName,
+      customName: item.name,
+      yawOffsetDeg: item.yawOffsetDeg,
+      scale: item.scale || 1,
+      fileHash: item.fileHash,
+    };
+    updateCustomAssetMeta('arena', nextMeta);
+    setCustomAssets((prev) => ({ ...prev, arena: nextMeta }));
+  };
+
+  const handleUpdateSavedArena = (id: string, patch: { name?: string; thumbnailDataUrl?: string }) => {
+    const next = savedArenas.map((a) =>
+      a.id === id
+        ? {
+            ...a,
+            ...(patch.name !== undefined ? { name: patch.name } : {}),
+            ...(patch.thumbnailDataUrl !== undefined ? { thumbnailDataUrl: patch.thumbnailDataUrl } : {}),
+          }
+        : a
+    );
+    setSavedArenas(next);
+    saveSavedArenas(next);
+  };
+
+  const handleDeleteSavedArena = (id: string) => {
+    const next = savedArenas.filter((a) => a.id !== id);
+    setSavedArenas(next);
+    saveSavedArenas(next);
+  };
+
+  const handlePublishCar = (car: SavedCarDesign) => {
+    const shareCode = generateShareCode({
+      name: car.name,
+      loadout: car.loadout,
+      colorMode: car.colorMode,
+      yawOffsetDeg: car.yawOffsetDeg,
+    });
+    const item: CommunityGalleryItem = {
+      id: `pub_${Date.now()}`,
+      ownerId: authUser?.uid,
+      name: car.name,
+      authorName: car.authorName || stats.playerName || 'PLAYER 1',
+      thumbnailDataUrl: car.thumbnailDataUrl,
+      loadout: { ...car.loadout },
+      customFileHash: car.customFileHash,
+      customFileName: car.customFileName,
+      yawOffsetDeg: car.yawOffsetDeg,
+      colorMode: car.colorMode,
+      meshOverrides: car.meshOverrides,
+      shareCode,
+      downloads: 1,
+      createdAt: Date.now(),
+    };
+    const next = [item, ...galleryItems];
+    setGalleryItems(next);
+    saveLocalGallery(next);
+    engineRef.current?.playUiClick();
+    if (authUser?.uid) {
+      void publishCloudCommunityCar(authUser.uid, item).catch(() => {});
+    }
+  };
+
+  const handleDownloadGalleryItem = (item: CommunityGalleryItem) => {
+    const design: SavedCarDesign = {
+      id: `dl_${Date.now()}`,
+      name: item.name,
+      thumbnailDataUrl: item.thumbnailDataUrl,
+      loadout: { ...item.loadout },
+      customFileHash: item.customFileHash,
+      customFileName: item.customFileName,
+      yawOffsetDeg: item.yawOffsetDeg,
+      colorMode: item.colorMode,
+      meshOverrides: item.meshOverrides,
+      authorName: item.authorName,
+      createdAt: Date.now(),
+    };
+    const nextCars = [design, ...savedCars];
+    setSavedCars(nextCars);
+    saveSavedCars(nextCars);
+    engineRef.current?.setSavedCars(nextCars);
+    if (authUser?.uid) {
+      void upsertCloudSavedCar(authUser.uid, design).catch(() => {});
+      if (item.ownerId) {
+        void incrementCloudCommunityDownloads(item.id).catch(() => {});
+      }
+    }
+    const nextGal = galleryItems.map((g) =>
+      g.id === item.id ? { ...g, downloads: g.downloads + 1 } : g
+    );
+    setGalleryItems(nextGal);
+    saveLocalGallery(nextGal);
+    void handleEquipSavedCar(design);
+  };
+
+  const handleImportShareCode = (code: string): boolean => {
+    const parsed = parseShareCode(code);
+    if (!parsed) return false;
+    const design: SavedCarDesign = {
+      id: `imp_${Date.now()}`,
+      name: parsed.name,
+      thumbnailDataUrl: engineRef.current?.captureCarThumbnail() || '',
+      loadout: parsed.loadout,
+      yawOffsetDeg: parsed.yawOffsetDeg,
+      colorMode: parsed.colorMode,
+      authorName: options.language === 'ar' ? 'مستورد' : 'Imported',
+      createdAt: Date.now(),
+    };
+    const next = [design, ...savedCars];
+    setSavedCars(next);
+    saveSavedCars(next);
+    engineRef.current?.setSavedCars(next);
+    if (authUser?.uid) {
+      void upsertCloudSavedCar(authUser.uid, design).catch(() => {});
+    }
+    void handleEquipSavedCar(design);
+    return true;
   };
 
   const handleImportCustomCar = (file: File) => handleImportAsset('player_car', file);
@@ -532,7 +1259,13 @@ export default function App() {
           onOpenChallenges={() => setShowChallenges(true)}
           onOpenNews={() => setShowNews(true)}
           onClaimChallenge={handleClaimChallenge}
-          onOpenFriends={() => setShowFriends(true)}
+          onOpenFriends={() => openOnline('friends')}
+          onOpenRings={() => setShowRingsModal(true)}
+          onOpenGallery={(tab = 'community') => {
+            setGalleryInitialTab(tab);
+            setShowGalleryModal(true);
+          }}
+          onOpenOnline={openOnline}
         />
       )}
 
@@ -544,9 +1277,11 @@ export default function App() {
           onOpenTraining={() => navigate('training')}
           onStartMatch={handleStartMatch}
           onTogglePartyBot={handleTogglePartyBot}
-          onOpenFriends={() => setShowFriends(true)}
+          onOpenFriends={() => openOnline('friends')}
           onUpdateRegion={handleUpdateRegion}
           onSaveSeason={handleSaveSeason}
+          onOpenRings={() => setShowRingsModal(true)}
+          onOpenOnline={openOnline}
         />
       )}
 
@@ -561,7 +1296,7 @@ export default function App() {
           onToggleFavoritePack={handleToggleFavoritePack}
           onRecordPackHistory={handleRecordPackHistory}
           onTogglePartyBot={handleTogglePartyBot}
-          onOpenFriends={() => setShowFriends(true)}
+          onOpenFriends={() => openOnline('friends')}
         />
       )}
 
@@ -571,7 +1306,7 @@ export default function App() {
           onBack={() => navigate('menu')}
           onSaveClub={handleSaveClub}
           onTogglePartyBot={handleTogglePartyBot}
-          onOpenFriends={() => setShowFriends(true)}
+          onOpenFriends={() => openOnline('friends')}
         />
       )}
 
@@ -582,7 +1317,7 @@ export default function App() {
           onStartMatch={handleStartMatch}
           onClaimRivalryReward={() => handleClaimChallenge('rivalry_4_reward', 500, 600)}
           onTogglePartyBot={handleTogglePartyBot}
-          onOpenFriends={() => setShowFriends(true)}
+          onOpenFriends={() => openOnline('friends')}
         />
       )}
 
@@ -602,13 +1337,22 @@ export default function App() {
           onToggleFavoriteItem={handleToggleFavoriteItem}
           onTradeInUpgrade={handleTradeInUpgrade}
           onTogglePartyBot={handleTogglePartyBot}
-          onOpenFriends={() => setShowFriends(true)}
+          onOpenFriends={() => openOnline('friends')}
           customCarName={customCarName}
           customCarError={customCarError}
           onImportCustomCar={handleImportCustomCar}
           onRotateCustomCar={handleRotateCustomCar}
           onResetCustomCar={handleResetCustomCar}
-          onOpenStudio={() => setShowCustomStudio(true)}
+          onOpenStudio={() => {
+            setScanReport(engineRef.current?.getCustomCarScanReport() || null);
+            setShowCustomStudio(true);
+          }}
+          onOpenGallery={(tab = 'saved') => {
+            setGalleryInitialTab(tab);
+            setShowGalleryModal(true);
+          }}
+          savedCars={savedCars}
+          onEquipSavedCar={handleEquipSavedCar}
         />
       )}
 
@@ -668,13 +1412,27 @@ export default function App() {
           onRestart={() => {
             setSummary(null);
             setScreen('playing');
-            engineRef.current?.restartMatch();
+            if (onlineInMatchRef.current) {
+              onlineClient.restartMatch();
+            } else {
+              engineRef.current?.restartMatch();
+            }
           }}
-          onExitToMenu={() => navigate('menu')}
+          onExitToMenu={() => {
+            if (onlineInMatchRef.current) {
+              onlineInMatchRef.current = false;
+              onlineClient.leaveRoom();
+              engineRef.current?.stopOnlineMatch();
+              setOnlineRoom(null);
+            }
+            navigate('menu');
+          }}
           onToggleBallCam={() => engineRef.current?.toggleBallCam()}
           onFlip={() => engineRef.current?.triggerFlip()}
           onFreePlayAction={(a) => engineRef.current?.triggerFreePlayAction(a)}
           onNextTournamentRound={handleNextTournamentRound}
+          onNextRingsLevel={() => handleStartRingsLevel((summary?.ringsLevel || 1) + 1)}
+          onInviteFriends={() => openOnline('friends')}
           onVirtualChange={handleVirtualChange}
         />
       )}
@@ -689,12 +1447,28 @@ export default function App() {
 
       {showNews && <NewsDrawer onClose={() => setShowNews(false)} />}
 
-      {showFriends && (
-        <FriendsModal
-          onClose={() => setShowFriends(false)}
-          onInviteBot={() => {
-            handleTogglePartyBot();
-            setShowFriends(false);
+      {showOnlineModal && (
+        <OnlineModal
+          isAr={options.language === 'ar'}
+          initialTab={onlineModalTab}
+          playerName={stats.playerName || 'PLAYER'}
+          authUser={authUser}
+          room={onlineRoom}
+          myPlayerId={onlinePlayerId}
+          onlineError={onlineError}
+          onClearError={() => setOnlineError(null)}
+          onClose={() => setShowOnlineModal(false)}
+          onSignIn={() => void handleSignIn()}
+          onJoinPublic={() => onlineClient.joinPublic(buildOnlineProfile())}
+          onCreatePrivate={() => onlineClient.createPrivate(buildOnlineProfile())}
+          onJoinPrivate={(code) => onlineClient.joinPrivate(code, buildOnlineProfile())}
+          onSwitchTeam={() => onlineClient.switchTeam()}
+          onStartMatch={() => onlineClient.startMatch()}
+          onLeaveRoom={() => {
+            onlineInMatchRef.current = false;
+            onlineClient.leaveRoom();
+            engineRef.current?.stopOnlineMatch();
+            setOnlineRoom(null);
           }}
         />
       )}
@@ -702,16 +1476,85 @@ export default function App() {
       {showCustomStudio && (
         <CustomAssetsModal
           language={options.language}
+          loadout={loadout}
           assets={customAssets}
           errors={customErrors}
           botSettings={botSettings}
+          savedCars={savedCars}
+          savedBalls={savedBalls}
+          savedArenas={savedArenas}
+          stored3DFiles={stored3DFiles}
+          scanReport={scanReport}
+          dedupNotice={dedupNotice}
           onClose={() => setShowCustomStudio(false)}
+          onChangeLoadout={handleLoadoutChange}
           onImportAsset={handleImportAsset}
+          onImportBotSlotFile={handleImportBotSlotFile}
           onRenameAsset={handleRenameAsset}
           onRotateAsset={handleRotateAsset}
           onScaleArena={handleScaleArena}
           onResetAsset={handleResetAsset}
           onChangeBotSettings={handleChangeBotSettings}
+          onChangeColorSettings={handleChangeColorSettings}
+          onCapturePreview={(target) => engineRef.current?.captureSceneThumbnail(target) || ''}
+          onSaveCarToGarage={handleSaveCarDesign}
+          onSaveBallToGarage={handleSaveBallAsset}
+          onSaveArenaToGarage={handleSaveArenaAsset}
+          onEquipSavedBall={handleEquipSavedBall}
+          onEquipSavedArena={handleEquipSavedArena}
+          onUpdateSavedBall={handleUpdateSavedBall}
+          onUpdateSavedArena={handleUpdateSavedArena}
+          onDeleteSavedBall={handleDeleteSavedBall}
+          onDeleteSavedArena={handleDeleteSavedArena}
+        />
+      )}
+
+      {showRingsModal && (
+        <RingsModal
+          language={options.language}
+          progress={ringsProgress}
+          onClose={() => setShowRingsModal(false)}
+          onStartLevel={handleStartRingsLevel}
+        />
+      )}
+
+      {showGalleryModal && (
+        <GalleryModal
+          language={options.language}
+          initialTab={galleryInitialTab}
+          savedCars={savedCars}
+          savedBalls={savedBalls}
+          savedArenas={savedArenas}
+          hasActiveBallFile={Boolean(customAssets.ball?.fileHash)}
+          hasActiveArenaFile={Boolean(customAssets.arena?.fileHash)}
+          activeBallName={customAssets.ball?.customName || customAssets.ball?.fileName || ''}
+          activeArenaName={customAssets.arena?.customName || customAssets.arena?.fileName || ''}
+          galleryItems={galleryItems}
+          userEmail={authUser?.email || null}
+          userUid={authUser?.uid || null}
+          cloudSyncing={cloudSyncing}
+          onClose={() => setShowGalleryModal(false)}
+          onCaptureCurrentCar={() => engineRef.current?.captureCarThumbnail() || ''}
+          onCapturePreview={(target) => engineRef.current?.captureSceneThumbnail(target) || ''}
+          onSaveCarDesign={handleSaveCarDesign}
+          onUpdateSavedCar={handleUpdateSavedCar}
+          onEquipSavedCar={handleEquipSavedCar}
+          onDeleteSavedCar={handleDeleteSavedCar}
+          onSaveBallAsset={handleSaveBallAsset}
+          onEquipSavedBall={handleEquipSavedBall}
+          onUpdateSavedBall={handleUpdateSavedBall}
+          onDeleteSavedBall={handleDeleteSavedBall}
+          onSaveArenaAsset={handleSaveArenaAsset}
+          onEquipSavedArena={handleEquipSavedArena}
+          onUpdateSavedArena={handleUpdateSavedArena}
+          onDeleteSavedArena={handleDeleteSavedArena}
+          onPublishCar={handlePublishCar}
+          onDownloadGalleryItem={handleDownloadGalleryItem}
+          onImportShareCode={handleImportShareCode}
+          onSignIn={handleSignIn}
+          onSignOut={handleSignOut}
+          onRefreshCommunity={refreshCommunityGallery}
+          onDeleteCommunityItem={handleDeleteCommunityItem}
         />
       )}
     </div>

@@ -243,6 +243,27 @@ export class SoundEngine {
     osc.stop(now + 0.065);
   }
 
+  public playRingPass(isFinish = false): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const notes = isFinish ? [587.3, 880, 1174.6] : [659.2, 987.7];
+    notes.forEach((freq, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      const t0 = now + i * 0.06;
+      osc.frequency.setValueAtTime(freq, t0);
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(isFinish ? 0.16 : 0.11, t0 + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + (isFinish ? 0.35 : 0.18));
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + (isFinish ? 0.38 : 0.2));
+    });
+  }
+
   public dispose(): void {
     try {
       this.ctx?.close();

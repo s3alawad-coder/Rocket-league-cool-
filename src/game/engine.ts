@@ -15,18 +15,31 @@ import { BuiltArena, buildArena } from './arenaBuilder';
 import { SoundEngine } from './audio';
 import { CarVisualRig, buildBattleCar } from './carBuilder';
 import {
+  CarMeshRole,
+  CarScanReport,
+  CustomColorMode,
   applyCustomGlbToRig,
   parseCustomArenaModel,
   parseCustomBallModel,
   parseCustomGlb,
 } from './customCarLoader';
+import { RingsLevelData, generateRingsLevel } from './ringsLevels';
 import {
   BotSettings,
   CustomAssetSlot,
   DEFAULT_BOT_SETTINGS,
+  SavedCarDesign,
+  getDeduplicatedFile,
   loadBotSettings,
   loadCustomAsset,
+  loadSavedCars,
 } from '../utils/customModelStore';
+import {
+  ClientCarStatePayload,
+  OnlineCarSnapshot,
+  OnlineGoalEvent,
+  OnlineRoomSnapshot,
+} from '../online/types';
 import { createBallTexture, createContactShadowTexture } from './textures';
 
 interface CarEntity {
@@ -47,6 +60,9 @@ interface CarEntity {
   flipDirZ: number;
   flipVisualPitch: number;
   flipVisualRoll: number;
+  airPitch: number; // + = nose UP, - = nose DOWN (radians)
+  airRoll: number; // smooth visual banking roll in air
+  prevPos: THREE.Vector3;
   boost: number; // 0..100
   boosting: boolean;
   wheelSpin: number;
@@ -68,6 +84,13 @@ export interface VirtualControls {
   boost: boolean;
   jump: boolean;
   drift: boolean;
+  pitchUp?: boolean;
+  pitchDown?: boolean;
+  airPitchInput?: number; // -1..1 direct analog nose pitch (+ = UP, - = DOWN)
+  analogActive?: boolean;
+  airRoll?: boolean; // Free Air Roll (hold + steer to barrel roll!)
+  airRollLeft?: boolean;
+  airRollRight?: boolean;
 }
 
 const _v1 = new THREE.Vector3();
@@ -90,8 +113,13 @@ export class RocketLeagueEngine {
   private arenaId: ArenaId = 'champions';
   private customGlbTemplate: THREE.Group | null = null;
   private customGlbYawDeg = 0;
+  private customGlbColorMode: CustomColorMode = 'auto';
+  private customGlbMeshOverrides: Record<string, CarMeshRole> = {};
+  private lastCarScanReport: CarScanReport | null = null;
   private customBotTemplate: THREE.Group | null = null;
   private customBotYawDeg = 0;
+  private customBotColorMode: CustomColorMode = 'auto';
+  private customBotMeshOverrides: Record<string, CarMeshRole> = {};
   private customBallTemplate: THREE.Group | null = null;
   private customArenaTemplate: THREE.Group | null = null;
   private customArenaNode: THREE.Group | null = null;
@@ -100,6 +128,20 @@ export class RocketLeagueEngine {
   private customArenaName = '';
   private customBallName = '';
   private botSettings: BotSettings = { ...DEFAULT_BOT_SETTINGS, names: [...DEFAULT_BOT_SETTINGS.names] };
+  private savedCars: SavedCarDesign[] = [];
+  private hashTemplateCache = new Map<string, THREE.Group>();
+  // Rings 100-level state
+  private ringsGroup: THREE.Group | null = null;
+  private ringsData: RingsLevelData | null = null;
+  private ringsMeshes: THREE.Mesh[] = [];
+  private ringsBeacon: THREE.Mesh | null = null;
+  private ringsCurrentIdx = 0;
+  private ringsTimer = 0;
+  private ringsCheckpoint = new THREE.Vector3(0, 0, 4);
+  private ringsCheckpointYaw = 0;
+  private ringsCheckpointAir = false;
+  private ringsHoverTimer = 0;
+  private ringsPads: { x: number; y: number; z: number; halfW: number; halfL: number }[] = [];
   private arena: BuiltArena;
   private keyLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
@@ -147,6 +189,44 @@ export class RocketLeagueEngine {
   private trainingStatus: 'active' | 'success' | 'fail' = 'active';
   private trainingResetDelay = 0;
   private trainingBallSaved = false;
+
+  // Online multiplayer state
+  private onlineMode = false;
+  private onlineMyId = '';
+  private onlineTeam: TeamColor = 'blue';
+  private onlineRoomCode = '';
+  private onlineRoomMode: 'public' | 'private' = 'public';
+  private onlinePlayerCount = 0;
+  private onlineLastPhase: OnlineRoomSnapshot['phase'] = 'waiting';
+  private onlineSendAccum = 0;
+  private onOnlineCarUpdate: ((state: ClientCarStatePayload) => void) | null = null;
+  private onlineBallTarget = new THREE.Vector3(0, FIELD.BALL_RADIUS, 0);
+  private onlineBallVelTarget = new THREE.Vector3();
+  private remoteCars = new Map<
+    string,
+    {
+      entity: CarEntity;
+      nameSprite: THREE.Sprite;
+      targetPos: THREE.Vector3;
+      targetYaw: number;
+      targetPitch: number;
+      targetRoll: number;
+      targetBoosting: boolean;
+      targetVel: THREE.Vector3;
+    }
+  >();
+  private partyShowcaseCars = new Map<
+    string,
+    {
+      rig: CarVisualRig;
+      nameSprite: THREE.Sprite;
+      sig: string;
+      basePos: THREE.Vector3;
+      yaw: number;
+    }
+  >();
+  private heroNameSprite: THREE.Sprite | null = null;
+  private heroNameSig = '';
 
   // Input state
   private keys = new Set<string>();
@@ -220,6 +300,7 @@ export class RocketLeagueEngine {
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
+      preserveDrawingBuffer: true,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -331,8 +412,9 @@ export class RocketLeagueEngine {
     this.orbitPitch = 0.16;
     this.scene.add(this.heroRig.root);
 
-    // Restore bot settings & any user-imported 3D assets from IndexedDB
+    // Restore bot settings, saved garage cars & any user-imported 3D assets from IndexedDB
     this.botSettings = loadBotSettings();
+    this.savedCars = loadSavedCars();
     const restoreAllAssets = async () => {
       const slots: CustomAssetSlot[] = ['player_car', 'bot_car', 'ball', 'arena'];
       for (const slot of slots) {
@@ -341,11 +423,21 @@ export class RocketLeagueEngine {
           if (!saved) continue;
           if (slot === 'player_car') {
             this.customGlbYawDeg = saved.meta.yawOffsetDeg || 0;
+            this.customGlbColorMode = saved.meta.colorMode || 'auto';
+            this.customGlbMeshOverrides = saved.meta.meshOverrides || {};
             this.customGlbTemplate = await parseCustomGlb(saved.buffer, saved.meta.fileName);
+            if (saved.meta.fileHash) {
+              this.hashTemplateCache.set(saved.meta.fileHash, this.customGlbTemplate);
+            }
             this.applyCustomModelToActiveCars();
           } else if (slot === 'bot_car') {
             this.customBotYawDeg = saved.meta.yawOffsetDeg || 0;
+            this.customBotColorMode = saved.meta.colorMode || 'auto';
+            this.customBotMeshOverrides = saved.meta.meshOverrides || {};
             this.customBotTemplate = await parseCustomGlb(saved.buffer, saved.meta.fileName, '#38bdf8');
+            if (saved.meta.fileHash) {
+              this.hashTemplateCache.set(saved.meta.fileHash, this.customBotTemplate);
+            }
             this.applyCustomModelToActiveCars();
           } else if (slot === 'ball') {
             this.customBallName = saved.meta.customName || '';
@@ -364,6 +456,20 @@ export class RocketLeagueEngine {
           }
         } catch {
           // ignore invalid saved model
+        }
+      }
+      // Pre-warm saved car custom 3D templates for instant per-bot assignment
+      for (const sc of this.savedCars) {
+        if (sc.customFileHash && !this.hashTemplateCache.has(sc.customFileHash)) {
+          try {
+            const buf = await getDeduplicatedFile(sc.customFileHash);
+            if (buf) {
+              const tpl = await parseCustomGlb(buf, sc.customFileName || 'car.glb');
+              this.hashTemplateCache.set(sc.customFileHash, tpl);
+            }
+          } catch {
+            // ignore
+          }
         }
       }
     };
@@ -463,6 +569,8 @@ export class RocketLeagueEngine {
       if (code === 'KeyR' && !this.keys.has(code)) {
         if (this.matchConfig?.kind === 'training') {
           this.loadTrainingShot(this.trainingShotIdx);
+        } else if (this.matchConfig?.kind === 'rings') {
+          this.respawnAtRingsCheckpoint();
         } else if (this.matchConfig?.kind === 'freeplay') {
           this.resetKickoff(true);
         }
@@ -566,15 +674,24 @@ export class RocketLeagueEngine {
 
   public triggerFreePlayAction(action: 'pass' | 'pop' | 'shoot' | 'reset'): void {
     this.sound.unlock();
-    if (action === 'reset') this.resetKickoff(true);
-    else this.freePlayCommand(action);
+    if (action === 'reset') {
+      if (this.matchConfig?.kind === 'rings') this.respawnAtRingsCheckpoint();
+      else this.resetKickoff(true);
+    } else {
+      this.freePlayCommand(action);
+    }
   }
 
   public setScreen(screen: Screen): void {
     this.screen = screen;
     if (screen === 'menu' || screen === 'play' || screen === 'training' || screen === 'garage' || screen === 'shop' || screen === 'pass' || screen === 'career' || screen === 'options' || screen === 'club' || screen === 'event') {
+      this.clearRingsCourse();
       this.clearMatchCars();
+      this.onlineMode = false;
+      this.onOnlineCarUpdate = null;
       this.swapArena('champions');
+      this.arena.group.visible = !this.customArenaNode;
+      if (this.customArenaNode) this.customArenaNode.visible = true;
       this.heroRig.root.visible = true;
       this.heroRig.root.position.set(0.55, 0, 1.5);
       this.heroRig.root.rotation.set(0, 0.72, 0);
@@ -612,6 +729,12 @@ export class RocketLeagueEngine {
     this.sound.setVolume(options.volume, options.muted);
   }
 
+  private getTeamColors(team: TeamColor, src: CarLoadout = this.loadout): { primaryHex: string; accentHex: string } {
+    return team === 'blue'
+      ? { primaryHex: src.bluePrimary, accentHex: src.blueAccent }
+      : { primaryHex: src.orangePrimary, accentHex: src.orangeAccent };
+  }
+
   private rebuildHeroCar(): void {
     const pos = this.heroRig.root.position.clone();
     const rot = this.heroRig.root.rotation.clone();
@@ -624,18 +747,136 @@ export class RocketLeagueEngine {
     this.heroRig.root.position.copy(pos);
     this.heroRig.root.rotation.copy(rot);
     this.heroRig.root.visible = this.screen !== 'playing' && this.screen !== 'paused';
-    applyCustomGlbToRig(this.heroRig, this.customGlbTemplate, this.customGlbYawDeg);
+    const colors = this.getTeamColors(this.loadout.previewTeam);
+    this.lastCarScanReport = applyCustomGlbToRig(
+      this.heroRig,
+      this.customGlbTemplate,
+      this.customGlbYawDeg,
+      {
+        ...colors,
+        mode: this.customGlbColorMode,
+        meshOverrides: this.customGlbMeshOverrides,
+      }
+    );
     this.scene.add(this.heroRig.root);
   }
 
   private applyCustomModelToActiveCars(): void {
-    applyCustomGlbToRig(this.heroRig, this.customGlbTemplate, this.customGlbYawDeg);
-    for (const c of this.cars) {
-      if (c.isPlayer) {
-        applyCustomGlbToRig(c.rig, this.customGlbTemplate, this.customGlbYawDeg);
-      } else {
-        applyCustomGlbToRig(c.rig, this.customBotTemplate, this.customBotYawDeg);
+    const heroColors = this.getTeamColors(this.loadout.previewTeam);
+    this.lastCarScanReport = applyCustomGlbToRig(
+      this.heroRig,
+      this.customGlbTemplate,
+      this.customGlbYawDeg,
+      {
+        ...heroColors,
+        mode: this.customGlbColorMode,
+        meshOverrides: this.customGlbMeshOverrides,
       }
+    );
+    for (const c of this.cars) {
+      const colors = this.getTeamColors(c.team);
+      if (c.isPlayer) {
+        applyCustomGlbToRig(c.rig, this.customGlbTemplate, this.customGlbYawDeg, {
+          ...colors,
+          mode: this.customGlbColorMode,
+          meshOverrides: this.customGlbMeshOverrides,
+        });
+      } else if (this.customBotTemplate) {
+        applyCustomGlbToRig(c.rig, this.customBotTemplate, this.customBotYawDeg, {
+          ...colors,
+          mode: this.customBotColorMode,
+          meshOverrides: this.customBotMeshOverrides,
+        });
+      }
+    }
+  }
+
+  public getCustomCarScanReport(): CarScanReport | null {
+    return this.lastCarScanReport;
+  }
+
+  public setCustomColorSettings(
+    slot: 'player_car' | 'bot_car',
+    mode: CustomColorMode,
+    meshOverrides?: Record<string, CarMeshRole>
+  ): CarScanReport | null {
+    if (slot === 'player_car') {
+      this.customGlbColorMode = mode;
+      if (meshOverrides) this.customGlbMeshOverrides = { ...meshOverrides };
+    } else {
+      this.customBotColorMode = mode;
+      if (meshOverrides) this.customBotMeshOverrides = { ...meshOverrides };
+    }
+    this.applyCustomModelToActiveCars();
+    return this.lastCarScanReport;
+  }
+
+  public setSavedCars(cars: SavedCarDesign[]): void {
+    this.savedCars = [...cars];
+    for (const sc of cars) {
+      if (sc.customFileHash && !this.hashTemplateCache.has(sc.customFileHash)) {
+        getDeduplicatedFile(sc.customFileHash)
+          .then((buf) => (buf ? parseCustomGlb(buf, sc.customFileName || 'car.glb') : null))
+          .then((tpl) => {
+            if (tpl && sc.customFileHash) this.hashTemplateCache.set(sc.customFileHash, tpl);
+          })
+          .catch(() => {});
+      }
+    }
+  }
+
+  public preloadStored3DFiles(files: { hash: string; fileName: string }[]): void {
+    for (const f of files) {
+      if (f.hash && !this.hashTemplateCache.has(f.hash)) {
+        getDeduplicatedFile(f.hash)
+          .then((buf) => (buf ? parseCustomGlb(buf, f.fileName || 'car.glb') : null))
+          .then((tpl) => {
+            if (tpl) this.hashTemplateCache.set(f.hash, tpl);
+          })
+          .catch(() => {});
+      }
+    }
+  }
+
+  public async cacheCustomFileTemplate(
+    hash: string,
+    buffer: ArrayBuffer,
+    fileName: string
+  ): Promise<boolean> {
+    try {
+      const tpl = await parseCustomGlb(buffer, fileName);
+      this.hashTemplateCache.set(hash, tpl);
+      this.sound.playUiClick();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public captureCarThumbnail(): string {
+    return this.captureSceneThumbnail('car');
+  }
+
+  public captureSceneThumbnail(target: 'car' | 'ball' | 'arena' = 'car'): string {
+    try {
+      const prevCarVisible = this.heroRig.root.visible;
+      if (target === 'arena') {
+        this.heroRig.root.visible = false;
+      } else if (target === 'car') {
+        this.heroRig.root.visible = true;
+      }
+      this.renderer.render(this.scene, this.camera);
+      const src = this.renderer.domElement;
+      const out = document.createElement('canvas');
+      out.width = 320;
+      out.height = 180;
+      const ctx = out.getContext('2d');
+      this.heroRig.root.visible = prevCarVisible;
+      if (!ctx) return '';
+      ctx.drawImage(src, 0, 0, out.width, out.height);
+      return out.toDataURL('image/jpeg', 0.72);
+    } catch {
+      return '';
     }
   }
 
@@ -762,13 +1003,15 @@ export class RocketLeagueEngine {
     this.botSettings = {
       bodyMode: settings.bodyMode,
       names: settings.names.length > 0 ? [...settings.names] : [...BOT_NAMES],
+      slots: settings.slots ? settings.slots.map((s) => ({ ...s })) : undefined,
     };
     // Immediately rename active bots if inside a match
     const names = this.botSettings.names;
     let botIdx = 0;
     for (const c of this.cars) {
       if (!c.isPlayer) {
-        c.name = names[botIdx % names.length] || BOT_NAMES[botIdx % BOT_NAMES.length];
+        const slotCfg = this.botSettings.slots?.find((s) => s.slotId === c.id);
+        c.name = slotCfg?.name || names[botIdx % names.length] || BOT_NAMES[botIdx % BOT_NAMES.length];
         botIdx++;
       }
     }
@@ -842,24 +1085,389 @@ export class RocketLeagueEngine {
   }
 
   private clearMatchCars(): void {
+    for (const rec of this.remoteCars.values()) {
+      this.disposeNameplateSprite(rec.nameSprite);
+    }
     for (const c of this.cars) {
       this.scene.remove(c.rig.root);
       c.rig.dispose();
     }
     this.cars = [];
+    this.remoteCars.clear();
+  }
+
+  private createNameplateSprite(name: string, team: TeamColor): THREE.Sprite {
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 80;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const label = (name || 'PLAYER').trim().slice(0, 18);
+      const isBlue = team === 'blue';
+      const borderColor = isBlue ? '#38bdf8' : '#fb923c';
+      const bgColor = isBlue ? 'rgba(6, 26, 56, 0.90)' : 'rgba(56, 22, 6, 0.90)';
+      const x = 18;
+      const y = 12;
+      const w = canvas.width - 36;
+      const h = canvas.height - 24;
+      const r = 16;
+
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.lineTo(x + w - r, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + h - r);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      ctx.lineTo(x + r, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.closePath();
+      ctx.fillStyle = bgColor;
+      ctx.fill();
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = borderColor;
+      ctx.stroke();
+
+      ctx.font = 'bold 34px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(label, canvas.width / 2, canvas.height / 2 + 2);
+    }
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.needsUpdate = true;
+    const material = new THREE.SpriteMaterial({
+      map: texture,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(material);
+    sprite.scale.set(4.1, 1.02, 1);
+    sprite.position.set(0, 2.85, 0);
+    sprite.renderOrder = 20;
+    return sprite;
+  }
+
+  private disposeNameplateSprite(sprite: THREE.Sprite | null): void {
+    if (!sprite) return;
+    if (sprite.parent) sprite.parent.remove(sprite);
+    const mat = sprite.material as THREE.SpriteMaterial;
+    if (mat.map) mat.map.dispose();
+    mat.dispose();
+  }
+
+  public syncPartyShowcaseCars(players: OnlineCarSnapshot[], myPlayerId: string): void {
+    const others = players.filter((p) => p.id !== myPlayerId).slice(0, 7);
+    const me = players.find((p) => p.id === myPlayerId);
+    const activeIds = new Set<string>();
+    const showcaseVisible =
+      this.screen !== 'playing' &&
+      this.screen !== 'paused' &&
+      this.screen !== 'postmatch' &&
+      this.screen !== 'garage' &&
+      this.screen !== 'shop';
+
+    // Park up to 7 teammates (8 players total!) right beside the hero car in a heroic two-row V-formation
+    const partySlots = [
+      { x: -3.05, z: 2.55, yaw: 0.56 },
+      { x: 4.15, z: 0.25, yaw: 0.88 },
+      { x: -5.85, z: 3.95, yaw: 0.44 },
+      { x: 6.95, z: -1.15, yaw: 1.02 },
+      { x: -1.55, z: -2.45, yaw: 0.68 },
+      { x: 2.15, z: -3.45, yaw: 0.84 },
+      { x: -4.95, z: -0.95, yaw: 0.52 },
+    ];
+
+    others.forEach((p, idx) => {
+      activeIds.add(p.id);
+      const slot = partySlots[idx] || partySlots[0];
+      const sig = `${p.name}|${p.team}|${p.body}|${p.primaryColor}|${p.accentColor}|${idx}`;
+      const existing = this.partyShowcaseCars.get(p.id);
+      if (existing && existing.sig !== sig) {
+        this.scene.remove(existing.rig.root);
+        this.disposeNameplateSprite(existing.nameSprite);
+        existing.rig.dispose();
+        this.partyShowcaseCars.delete(p.id);
+      }
+
+      if (!this.partyShowcaseCars.has(p.id)) {
+        const pLoadout: CarLoadout = {
+          ...this.loadout,
+          body: p.body || 'octane',
+          bluePrimary: p.team === 'blue' ? p.primaryColor || '#0284c7' : this.loadout.bluePrimary,
+          blueAccent: p.team === 'blue' ? p.accentColor || '#38bdf8' : this.loadout.blueAccent,
+          orangePrimary: p.team === 'orange' ? p.primaryColor || '#ea580c' : this.loadout.orangePrimary,
+          orangeAccent: p.team === 'orange' ? p.accentColor || '#facc15' : this.loadout.orangeAccent,
+          topper: 'none',
+        };
+        const rig = buildBattleCar(pLoadout, p.team, this.maxAniso, {
+          isHero: false,
+          disablePointLight: true,
+        });
+        rig.root.position.set(slot.x, 0, slot.z);
+        rig.root.rotation.set(0, slot.yaw, 0);
+        for (const fp of rig.frontWheelSteer) fp.rotation.y = idx === 1 ? -0.22 : 0.24;
+
+        const nameSprite = this.createNameplateSprite(p.name, p.team);
+        rig.root.add(nameSprite);
+        rig.root.visible = showcaseVisible;
+        this.scene.add(rig.root);
+
+        this.partyShowcaseCars.set(p.id, {
+          rig,
+          nameSprite,
+          sig,
+          basePos: new THREE.Vector3(slot.x, 0, slot.z),
+          yaw: slot.yaw,
+        });
+      } else {
+        const rec = this.partyShowcaseCars.get(p.id)!;
+        rec.rig.root.visible = showcaseVisible;
+        rec.rig.root.position.copy(rec.basePos);
+        rec.rig.root.rotation.set(0, rec.yaw, 0);
+      }
+    });
+
+    for (const [id, rec] of this.partyShowcaseCars.entries()) {
+      if (!activeIds.has(id)) {
+        this.scene.remove(rec.rig.root);
+        this.disposeNameplateSprite(rec.nameSprite);
+        rec.rig.dispose();
+        this.partyShowcaseCars.delete(id);
+      }
+    }
+
+    // Show your own name above your hero car whenever friends are parked beside you
+    if (others.length > 0 && showcaseVisible) {
+      const heroName = me?.name || this.playerName;
+      const heroTeam: TeamColor = me?.team || 'blue';
+      const sig = `${heroName}|${heroTeam}`;
+      if (!this.heroNameSprite || this.heroNameSig !== sig) {
+        this.disposeNameplateSprite(this.heroNameSprite);
+        this.heroNameSprite = this.createNameplateSprite(heroName, heroTeam);
+        this.heroNameSig = sig;
+        this.heroRig.root.add(this.heroNameSprite);
+      }
+      this.heroNameSprite.visible = true;
+    } else if (this.heroNameSprite) {
+      this.heroNameSprite.visible = false;
+    }
+  }
+
+  private clearRingsCourse(): void {
+    if (this.ringsGroup) {
+      this.scene.remove(this.ringsGroup);
+      this.ringsGroup.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          m.geometry.dispose();
+          const mat = m.material;
+          if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
+          else mat.dispose();
+        }
+      });
+      this.ringsGroup = null;
+    }
+    this.ringsData = null;
+    this.ringsMeshes = [];
+    this.ringsBeacon = null;
+    this.ringsCurrentIdx = 0;
+    this.ringsTimer = 0;
+    this.ringsCheckpointAir = false;
+    this.ringsHoverTimer = 0;
+    this.ringsPads = [];
+  }
+
+  private buildRingsCourse(level: number): void {
+    this.clearRingsCourse();
+    const data = generateRingsLevel(level);
+    this.ringsData = data;
+    this.ringsCurrentIdx = 0;
+    this.ringsTimer = 0;
+    this.ringsCheckpoint.set(0, 0, 4);
+    this.ringsCheckpointYaw = 0;
+    this.ringsCheckpointAir = false;
+    this.ringsHoverTimer = 0;
+    this.ringsPads = [];
+
+    const group = new THREE.Group();
+    const deckMat = new THREE.MeshStandardMaterial({
+      color: '#0e2948',
+      roughness: 0.45,
+      metalness: 0.4,
+    });
+    const edgeMat = new THREE.MeshBasicMaterial({ color: data.ringColor });
+    const guideMat = new THREE.MeshBasicMaterial({ color: '#7dd3fc', transparent: true, opacity: 0.45 });
+
+    // Launch runway at the start (y = 0)
+    const runway = new THREE.Mesh(new THREE.BoxGeometry(16, 0.8, 30), deckMat);
+    runway.position.set(0, -0.4, -3);
+    runway.receiveShadow = true;
+    group.add(runway);
+    for (const side of [-1, 1]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.35, 30), edgeMat);
+      rail.position.set(side * 8, 0.1, -3);
+      group.add(rail);
+    }
+    this.ringsPads.push({ x: 0, y: 0, z: -3, halfW: 8.6, halfL: 16 });
+
+    // Luminous skyway chevrons / rings connecting floating rings
+    this.ringsMeshes = [];
+    for (let i = 0; i < data.rings.length; i++) {
+      const r = data.rings[i];
+      const mat = new THREE.MeshStandardMaterial({
+        color: r.isFinish ? '#facc15' : data.ringColor,
+        emissive: r.isFinish ? '#f59e0b' : data.ringColor,
+        emissiveIntensity: i === 0 ? 2.2 : 0.85,
+        roughness: 0.22,
+        metalness: 0.65,
+      });
+      const torus = new THREE.Mesh(new THREE.TorusGeometry(r.radius, 0.56, 12, 36), mat);
+      torus.position.set(r.x, r.y, r.z);
+      torus.rotation.y = r.yaw;
+      group.add(torus);
+      this.ringsMeshes.push(torus);
+
+      // Floating checkpoint / finish pad directly below key rings
+      if (r.isPad) {
+        const padW = r.isFinish ? 20 : 14;
+        const padL = r.isFinish ? 20 : 14;
+        const padY = Math.max(0.5, r.y - r.radius - 1.2);
+        const pad = new THREE.Mesh(
+          new THREE.BoxGeometry(padW, 0.7, padL),
+          new THREE.MeshStandardMaterial({
+            color: r.isFinish ? '#713f12' : '#0f2c52',
+            emissive: r.isFinish ? '#ca8a04' : '#0ea5e9',
+            emissiveIntensity: 0.25,
+            roughness: 0.4,
+            metalness: 0.5,
+          })
+        );
+        pad.position.set(r.x, padY - 0.35, r.z);
+        pad.rotation.y = r.yaw;
+        group.add(pad);
+        this.ringsPads.push({ x: r.x, y: padY, z: r.z, halfW: padW * 0.55, halfL: padL * 0.55 });
+      }
+
+      // Soft floating aerial guide markers between rings so the next turn reads instantly
+      if (i > 0) {
+        const prev = data.rings[i - 1];
+        for (const f of [0.35, 0.65]) {
+          const gx = THREE.MathUtils.lerp(prev.x, r.x, f);
+          const gy = THREE.MathUtils.lerp(prev.y, r.y, f);
+          const gz = THREE.MathUtils.lerp(prev.z, r.z, f);
+          const dot = new THREE.Mesh(new THREE.OctahedronGeometry(0.55, 0), guideMat);
+          dot.position.set(gx, gy, gz);
+          group.add(dot);
+        }
+      }
+    }
+
+    // Distant floating sky rings/pillars for crisp altitude perception while flying
+    const cloudMat = new THREE.MeshBasicMaterial({
+      color: '#bae6fd',
+      transparent: true,
+      opacity: 0.14,
+    });
+    for (let i = 0; i < data.rings.length; i += 2) {
+      const r = data.rings[i];
+      for (const side of [-1, 1]) {
+        const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 1.2, 42, 6), cloudMat);
+        pillar.position.set(
+          r.x + Math.cos(r.yaw) * (24 * side),
+          r.y - 16,
+          r.z - Math.sin(r.yaw) * (24 * side)
+        );
+        group.add(pillar);
+      }
+    }
+
+    // Floating directional beacon above next target ring
+    const beacon = new THREE.Mesh(
+      new THREE.ConeGeometry(1.3, 2.8, 4),
+      new THREE.MeshBasicMaterial({ color: '#facc15' })
+    );
+    beacon.rotation.x = Math.PI;
+    if (data.rings[0]) {
+      beacon.position.set(data.rings[0].x, data.rings[0].y + data.rings[0].radius + 3.0, data.rings[0].z);
+    }
+    group.add(beacon);
+    this.ringsBeacon = beacon;
+
+    this.ringsGroup = group;
+    this.scene.add(group);
+    this.scene.background = new THREE.Color(data.skyColor);
+    this.scene.fog = new THREE.FogExp2(data.skyColor, 0.0032);
+  }
+
+  private respawnAtRingsCheckpoint(): void {
+    const p = this.cars.find((c) => c.isPlayer);
+    const data = this.ringsData;
+    if (!p) return;
+
+    // Reset the SAME level from the very beginning (ring 0 on the launch runway)
+    this.ringsCurrentIdx = 0;
+    this.ringsTimer = 0;
+    this.ringsCheckpoint.set(0, 0, 4);
+    this.ringsCheckpointYaw = 0;
+    this.ringsCheckpointAir = false;
+    this.ringsHoverTimer = 0;
+
+    if (data) {
+      for (let i = 0; i < data.rings.length; i++) {
+        const r = data.rings[i];
+        const mesh = this.ringsMeshes[i];
+        if (!mesh) continue;
+        const mat = mesh.material as THREE.MeshStandardMaterial;
+        mat.color.set(r.isFinish ? '#facc15' : data.ringColor);
+        mat.emissive.set(r.isFinish ? '#f59e0b' : data.ringColor);
+        mat.emissiveIntensity = i === 0 ? 2.2 : 0.85;
+        mat.transparent = false;
+        mat.opacity = 1;
+      }
+      if (this.ringsBeacon && data.rings[0]) {
+        this.ringsBeacon.position.set(
+          data.rings[0].x,
+          data.rings[0].y + data.rings[0].radius + 3.0,
+          data.rings[0].z
+        );
+      }
+    }
+
+    p.pos.set(0, 0, 4);
+    p.prevPos.set(0, 0, 4);
+    p.vel.set(0, 0, 0);
+    p.yaw = 0;
+    p.airPitch = 0;
+    p.airRoll = 0;
+    p.onGround = true;
+    p.hasDoubleJump = true;
+    p.flipTimer = 0;
+    p.flipVisualPitch = 0;
+    p.flipVisualRoll = 0;
+    p.boost = 100;
+    p.rig.root.position.copy(p.pos);
+    p.rig.root.rotation.set(0, 0, 0);
+    p.rig.bodyGroup.rotation.set(0, 0, 0);
+    this.camCurrentPos.set(0, this.options.cameraHeight + 1.5, 16);
+    this.camCurrentLook.set(0, 2, -18);
+    this.emitHud();
   }
 
   public startMatch(config: MatchConfig): void {
     this.sound.unlock();
+    this.onlineMode = false;
+    this.onOnlineCarUpdate = null;
     this.matchConfig = config;
     this.screen = 'playing';
-    this.swapArena(config.arena);
+    this.clearRingsCourse();
     this.clearMatchCars();
     this.heroRig.root.visible = false;
-    this.ballMesh.visible = true;
-    this.ballIndicator.visible = true;
-    this.ballRing.visible = true;
-    this.setBallPuckMode(config.mutator === 'snowday');
 
     this.blueScore = 0;
     this.orangeScore = 0;
@@ -871,8 +1479,39 @@ export class RocketLeagueEngine {
     this.goalPauseTimer = 0;
     this.goalBanner = null;
     this.rumbleTimer = 0;
-    this.ballCam = this.options.ballCamDefault;
+    this.ballCam = config.kind === 'rings' ? false : this.options.ballCamDefault;
     this.keys.clear();
+
+    if (config.kind === 'rings') {
+      this.arena.group.visible = false;
+      if (this.customArenaNode) this.customArenaNode.visible = false;
+      this.ballMesh.visible = false;
+      this.ballIndicator.visible = false;
+      this.ballRing.visible = false;
+      this.buildRingsCourse(config.ringsLevel || 1);
+
+      const playerCar = this.createCarEntity('player', this.playerName, true, 'blue', this.loadout);
+      playerCar.pos.set(0, 0, 4);
+      playerCar.yaw = 0;
+      playerCar.boost = 100;
+      playerCar.rig.root.position.copy(playerCar.pos);
+      this.cars.push(playerCar);
+      this.camCurrentPos.set(0, this.options.cameraHeight + 1.5, 16);
+      this.camCurrentLook.set(0, 2, -18);
+      this.countdown = 2;
+      this.countdownAccum = 0;
+      this.sound.playCountdown(false);
+      this.emitHud();
+      return;
+    }
+
+    this.swapArena(config.arena);
+    this.arena.group.visible = !this.customArenaNode;
+    if (this.customArenaNode) this.customArenaNode.visible = true;
+    this.ballMesh.visible = true;
+    this.ballIndicator.visible = true;
+    this.ballRing.visible = true;
+    this.setBallPuckMode(config.mutator === 'snowday');
 
     // Spawn Player (Blue Team defending +Z, attacking -Z)
     const playerCar = this.createCarEntity('player', this.playerName, true, 'blue', this.loadout);
@@ -881,38 +1520,80 @@ export class RocketLeagueEngine {
     if (config.kind === 'match') {
       if (!config.noBots) {
         const botNames = this.botSettings.names.length > 0 ? this.botSettings.names : BOT_NAMES;
+        const slots = this.botSettings.slots || [];
         const pickBotBody = (idx: number): CarLoadout['body'] => {
           if (this.botSettings.bodyMode !== 'mixed') return this.botSettings.bodyMode;
           return idx === 0 ? 'octane' : idx === 1 ? 'dominus' : 'fennec';
         };
+
+        const resolveBot = (slotId: string, team: TeamColor, idx: number) => {
+          const slotCfg = slots.find((s) => s.slotId === slotId);
+          const savedDesign = slotCfg?.savedCarId
+            ? this.savedCars.find((sc) => sc.id === slotCfg.savedCarId)
+            : undefined;
+          const baseLoadout: CarLoadout = savedDesign
+            ? { ...savedDesign.loadout }
+            : {
+                ...this.loadout,
+                body: slotCfg?.body || pickBotBody(idx),
+                topper: 'none',
+                decal: team === 'blue' ? 'stripes' : idx % 2 === 0 ? 'flames' : 'tech',
+              };
+
+          let customTpl: THREE.Group | null = null;
+          let customYaw = 0;
+          let customMode: CustomColorMode = this.customBotColorMode;
+          let customOverrides = this.customBotMeshOverrides;
+
+          if (slotCfg?.customFileHash && this.hashTemplateCache.has(slotCfg.customFileHash)) {
+            // 1. Directly selected 3D file for this specific bot
+            customTpl = this.hashTemplateCache.get(slotCfg.customFileHash) || null;
+            customYaw = slotCfg.customYawDeg ?? 0;
+          } else if (savedDesign) {
+            // 2. Saved Garage Car design (with its own 3D file if attached)
+            customTpl =
+              savedDesign.customFileHash && this.hashTemplateCache.has(savedDesign.customFileHash)
+                ? this.hashTemplateCache.get(savedDesign.customFileHash) || null
+                : null;
+            customYaw = savedDesign.yawOffsetDeg;
+            customMode = savedDesign.colorMode;
+            customOverrides = savedDesign.meshOverrides || {};
+          } else if (slotCfg?.useSharedCustomBot && this.customBotTemplate) {
+            // 3. Shared default custom bot 3D file
+            customTpl = this.customBotTemplate;
+            customYaw = this.customBotYawDeg;
+          }
+
+          const name =
+            slotCfg?.name ||
+            botNames[(team === 'blue' ? idx : idx + 3) % botNames.length] ||
+            BOT_NAMES[idx % BOT_NAMES.length];
+
+          return { baseLoadout, name, customTpl, customYaw, customMode, customOverrides };
+        };
+
         // Teammate bots
         for (let i = 1; i < config.teamSize; i++) {
-          const bLoadout: CarLoadout = {
-            ...this.loadout,
-            body: pickBotBody(i),
-            topper: 'none',
-            decal: 'stripes',
-          };
+          const b = resolveBot(`blue_${i}`, 'blue', i);
           this.cars.push(
-            this.createCarEntity(`blue_bot_${i}`, botNames[i % botNames.length] || BOT_NAMES[i % BOT_NAMES.length], false, 'blue', bLoadout)
+            this.createCarEntity(`blue_bot_${i}`, b.name, false, 'blue', b.baseLoadout, {
+              template: b.customTpl,
+              yaw: b.customYaw,
+              mode: b.customMode,
+              overrides: b.customOverrides,
+            })
           );
         }
         // Opponent Orange bots
         for (let i = 0; i < config.teamSize; i++) {
-          const oLoadout: CarLoadout = {
-            ...this.loadout,
-            body: pickBotBody(i),
-            decal: i % 2 === 0 ? 'flames' : 'tech',
-            topper: 'none',
-          };
+          const o = resolveBot(`orange_${i}`, 'orange', i);
           this.cars.push(
-            this.createCarEntity(
-              `orange_bot_${i}`,
-              botNames[(i + 3) % botNames.length] || BOT_NAMES[(i + 3) % BOT_NAMES.length],
-              false,
-              'orange',
-              oLoadout
-            )
+            this.createCarEntity(`orange_bot_${i}`, o.name, false, 'orange', o.baseLoadout, {
+              template: o.customTpl,
+              yaw: o.customYaw,
+              mode: o.customMode,
+              overrides: o.customOverrides,
+            })
           );
         }
       }
@@ -929,8 +1610,250 @@ export class RocketLeagueEngine {
   }
 
   public restartMatch(): void {
+    if (this.onlineMode) return;
     if (this.matchConfig) {
       this.startMatch(this.matchConfig);
+    }
+  }
+
+  public startOnlineMatch(
+    room: OnlineRoomSnapshot,
+    myPlayerId: string,
+    config: MatchConfig,
+    onCarUpdate: (state: ClientCarStatePayload) => void
+  ): void {
+    this.sound.unlock();
+    this.onlineMode = true;
+    this.onlineMyId = myPlayerId;
+    this.onlineRoomCode = room.code;
+    this.onlineRoomMode = room.mode;
+    this.onlinePlayerCount = room.players.length;
+    this.onlineLastPhase = room.phase;
+    this.onOnlineCarUpdate = onCarUpdate;
+    this.onlineSendAccum = 0;
+
+    this.matchConfig = config;
+    this.screen = 'playing';
+    this.clearRingsCourse();
+    this.clearMatchCars();
+    this.heroRig.root.visible = false;
+
+    this.swapArena(config.arena);
+    this.arena.group.visible = !this.customArenaNode;
+    if (this.customArenaNode) this.customArenaNode.visible = true;
+    this.ballMesh.visible = true;
+    this.ballIndicator.visible = true;
+    this.ballRing.visible = true;
+    this.setBallPuckMode(false);
+
+    const me = room.players.find((p) => p.id === myPlayerId);
+    this.onlineTeam = me?.team || 'blue';
+
+    const myCar = this.createCarEntity('player', me?.name || this.playerName, true, this.onlineTeam, this.loadout);
+    if (me) {
+      myCar.pos.set(me.x, me.y, me.z);
+      myCar.prevPos.copy(myCar.pos);
+      myCar.vel.set(me.vx, me.vy, me.vz);
+      myCar.yaw = me.yaw;
+      myCar.boost = 33;
+    } else {
+      myCar.pos.set(0, 0, this.onlineTeam === 'blue' ? 32 : -32);
+      myCar.yaw = this.onlineTeam === 'blue' ? 0 : Math.PI;
+    }
+    myCar.rig.root.position.copy(myCar.pos);
+    myCar.rig.root.rotation.set(0, myCar.yaw, 0);
+    this.cars.push(myCar);
+
+    this.blueScore = room.blueScore;
+    this.orangeScore = room.orangeScore;
+    this.playerGoals = 0;
+    this.playerSaves = 0;
+    this.playerTouches = 0;
+    this.timeRemaining = room.timeRemaining;
+    this.isOvertime = room.isOvertime;
+    this.countdown = room.countdown;
+    this.goalPauseTimer = 0;
+    this.goalBanner = null;
+    this.ballCam = this.options.ballCamDefault;
+    this.keys.clear();
+
+    this.ballPos.set(room.ball.x, room.ball.y, room.ball.z);
+    this.ballVel.set(room.ball.vx, room.ball.vy, room.ball.vz);
+    this.onlineBallTarget.copy(this.ballPos);
+    this.onlineBallVelTarget.copy(this.ballVel);
+
+    this.syncRemotePlayers(room.players, true);
+
+    const dist = this.options.cameraDistance;
+    this.camCurrentPos.set(
+      myCar.pos.x + Math.sin(myCar.yaw) * dist,
+      this.options.cameraHeight + 0.5,
+      myCar.pos.z + Math.cos(myCar.yaw) * dist
+    );
+    this.camCurrentLook.set(0, 1.8, 0);
+    this.emitHud();
+  }
+
+  public applyOnlineRoomState(room: OnlineRoomSnapshot): void {
+    if (!this.onlineMode) return;
+    const prevPhase = this.onlineLastPhase;
+    const prevCountdown = this.countdown;
+    this.onlineLastPhase = room.phase;
+    this.onlineRoomCode = room.code;
+    this.onlineRoomMode = room.mode;
+    this.onlinePlayerCount = room.players.length;
+    this.blueScore = room.blueScore;
+    this.orangeScore = room.orangeScore;
+    this.timeRemaining = room.timeRemaining;
+    this.isOvertime = room.isOvertime;
+
+    if (room.phase === 'countdown' && room.countdown !== prevCountdown) {
+      this.countdown = room.countdown;
+      if (room.countdown > 0) this.sound.playCountdown(false);
+    } else if (room.phase === 'playing') {
+      if (prevCountdown > 0 && this.countdown > 0) {
+        this.sound.playCountdown(true);
+        this.goFlash = 0.85;
+      }
+      this.countdown = 0;
+    } else {
+      this.countdown = room.countdown;
+    }
+
+    // Snap local car cleanly to kickoff spot whenever a kickoff reset happens
+    const kickoffReset =
+      (prevPhase === 'goal' && (room.phase === 'countdown' || room.phase === 'playing')) ||
+      (prevPhase === 'ended' && (room.phase === 'countdown' || room.phase === 'playing'));
+    const me = room.players.find((p) => p.id === this.onlineMyId);
+    const playerCar = this.cars.find((c) => c.isPlayer);
+    if (me && playerCar) {
+      this.onlineTeam = me.team;
+      playerCar.team = me.team;
+      if (kickoffReset || (room.phase === 'countdown' && playerCar.pos.distanceToSquared(_v1.set(me.x, me.y, me.z)) > 16)) {
+        playerCar.pos.set(me.x, me.y, me.z);
+        playerCar.prevPos.copy(playerCar.pos);
+        playerCar.vel.set(0, 0, 0);
+        playerCar.yaw = me.yaw;
+        playerCar.airPitch = 0;
+        playerCar.airRoll = 0;
+        playerCar.flipTimer = 0;
+        playerCar.flipVisualPitch = 0;
+        playerCar.flipVisualRoll = 0;
+        playerCar.onGround = true;
+        playerCar.hasDoubleJump = true;
+        playerCar.boost = 33;
+        playerCar.rig.root.position.copy(playerCar.pos);
+        playerCar.rig.root.rotation.set(0, playerCar.yaw, 0);
+        playerCar.rig.bodyGroup.rotation.set(0, 0, 0);
+        this.goalBanner = null;
+        this.goalPauseTimer = 0;
+      }
+    }
+
+    if (room.phase !== 'goal') {
+      this.goalPauseTimer = 0;
+      if (room.phase === 'playing' || room.phase === 'countdown') {
+        this.goalBanner = null;
+      }
+    }
+
+    this.onlineBallTarget.set(room.ball.x, room.ball.y, room.ball.z);
+    this.onlineBallVelTarget.set(room.ball.vx, room.ball.vy, room.ball.vz);
+    if (kickoffReset) {
+      this.ballPos.copy(this.onlineBallTarget);
+      this.ballVel.copy(this.onlineBallVelTarget);
+    }
+
+    this.syncRemotePlayers(room.players, kickoffReset);
+  }
+
+  public triggerOnlineGoal(goal: OnlineGoalEvent, room: OnlineRoomSnapshot): void {
+    if (!this.onlineMode) return;
+    this.blueScore = room.blueScore;
+    this.orangeScore = room.orangeScore;
+    this.goalPauseTimer = 2.6;
+    this.goalBanner = {
+      active: true,
+      scorer: goal.scorer,
+      team: goal.team,
+      speedKph: goal.speedKph,
+    };
+    if (goal.scorer === this.playerName) {
+      this.playerGoals += 1;
+    }
+    this.sound.playGoalExplosion();
+    this.shakeIntensity = 1.2;
+    const burstColor = goal.team === 'blue' ? '#38bdf8' : '#ff6a00';
+    this.spawnBurst(this.ballPos, burstColor, this.isSoftwareGl ? 28 : 56, 32);
+    this.emitHud();
+  }
+
+  public stopOnlineMatch(): void {
+    this.onlineMode = false;
+    this.onOnlineCarUpdate = null;
+    this.remoteCars.clear();
+  }
+
+  private syncRemotePlayers(players: OnlineCarSnapshot[], snap = false): void {
+    const activeIds = new Set<string>();
+    for (const p of players) {
+      if (p.id === this.onlineMyId) continue;
+      activeIds.add(p.id);
+      const existing = this.remoteCars.get(p.id);
+      if (!existing) {
+        const remoteLoadout: CarLoadout = {
+          ...this.loadout,
+          body: p.body || 'octane',
+          bluePrimary: p.team === 'blue' ? p.primaryColor || '#1e6bff' : this.loadout.bluePrimary,
+          blueAccent: p.team === 'blue' ? p.accentColor || '#38bdf8' : this.loadout.blueAccent,
+          orangePrimary: p.team === 'orange' ? p.primaryColor || '#ff6a00' : this.loadout.orangePrimary,
+          orangeAccent: p.team === 'orange' ? p.accentColor || '#facc15' : this.loadout.orangeAccent,
+          topper: 'none',
+        };
+        const entity = this.createCarEntity(`remote_${p.id}`, p.name, false, p.team, remoteLoadout);
+        const nameSprite = this.createNameplateSprite(p.name, p.team);
+        entity.rig.root.add(nameSprite);
+        entity.pos.set(p.x, p.y, p.z);
+        entity.prevPos.copy(entity.pos);
+        entity.vel.set(p.vx, p.vy, p.vz);
+        entity.yaw = p.yaw;
+        entity.rig.root.position.copy(entity.pos);
+        entity.rig.root.rotation.set(0, p.yaw, 0);
+        this.cars.push(entity);
+        this.remoteCars.set(p.id, {
+          entity,
+          nameSprite,
+          targetPos: new THREE.Vector3(p.x, p.y, p.z),
+          targetYaw: p.yaw,
+          targetPitch: p.pitch,
+          targetRoll: p.roll,
+          targetBoosting: p.boosting,
+          targetVel: new THREE.Vector3(p.vx, p.vy, p.vz),
+        });
+      } else {
+        existing.targetPos.set(p.x, p.y, p.z);
+        existing.targetYaw = p.yaw;
+        existing.targetPitch = p.pitch;
+        existing.targetRoll = p.roll;
+        existing.targetBoosting = p.boosting;
+        existing.targetVel.set(p.vx, p.vy, p.vz);
+        if (snap || existing.entity.pos.distanceToSquared(existing.targetPos) > 225) {
+          existing.entity.pos.copy(existing.targetPos);
+          existing.entity.yaw = p.yaw;
+          existing.entity.rig.root.position.copy(existing.entity.pos);
+          existing.entity.rig.root.rotation.set(0, p.yaw, 0);
+        }
+      }
+    }
+
+    for (const [id, rec] of this.remoteCars.entries()) {
+      if (!activeIds.has(id)) {
+        this.disposeNameplateSprite(rec.nameSprite);
+        this.scene.remove(rec.entity.rig.root);
+        rec.entity.rig.dispose();
+        this.cars = this.cars.filter((c) => c !== rec.entity);
+        this.remoteCars.delete(id);
+      }
     }
   }
 
@@ -939,16 +1862,36 @@ export class RocketLeagueEngine {
     name: string,
     isPlayer: boolean,
     team: TeamColor,
-    loadout: CarLoadout
+    loadout: CarLoadout,
+    botCustom?: {
+      template: THREE.Group | null;
+      yaw: number;
+      mode: CustomColorMode;
+      overrides?: Record<string, CarMeshRole>;
+    }
   ): CarEntity {
     const rig = buildBattleCar(loadout, team, this.maxAniso, {
       isHero: isPlayer,
       disablePointLight: this.isSoftwareGl || !isPlayer,
     });
+    const colors = this.getTeamColors(team, loadout);
     if (isPlayer && this.customGlbTemplate) {
-      applyCustomGlbToRig(rig, this.customGlbTemplate, this.customGlbYawDeg);
-    } else if (!isPlayer && this.customBotTemplate) {
-      applyCustomGlbToRig(rig, this.customBotTemplate, this.customBotYawDeg);
+      applyCustomGlbToRig(rig, this.customGlbTemplate, this.customGlbYawDeg, {
+        ...colors,
+        mode: this.customGlbColorMode,
+        meshOverrides: this.customGlbMeshOverrides,
+      });
+    } else if (!isPlayer && (botCustom ? Boolean(botCustom.template) : Boolean(this.customBotTemplate))) {
+      applyCustomGlbToRig(
+        rig,
+        botCustom ? botCustom.template : this.customBotTemplate,
+        botCustom?.yaw ?? this.customBotYawDeg,
+        {
+          ...colors,
+          mode: botCustom?.mode || this.customBotColorMode,
+          meshOverrides: botCustom?.overrides || this.customBotMeshOverrides,
+        }
+      );
     }
     this.scene.add(rig.root);
     return {
@@ -969,6 +1912,9 @@ export class RocketLeagueEngine {
       flipDirZ: 0,
       flipVisualPitch: 0,
       flipVisualRoll: 0,
+      airPitch: 0,
+      airRoll: 0,
+      prevPos: new THREE.Vector3(),
       boost: 33,
       boosting: false,
       wheelSpin: 0,
@@ -1221,24 +2167,43 @@ export class RocketLeagueEngine {
       cone.scale.set(0.42, boostPulse, 0.42);
     }
 
+    // Subtle idle pulse on parked party cars next to the hero car
+    let partyIdx = 0;
+    for (const rec of this.partyShowcaseCars.values()) {
+      rec.rig.bodyGroup.position.y = Math.sin(this.elapsed * 2.1 + partyIdx * 1.1) * 0.025;
+      for (const cone of rec.rig.boostCones) {
+        cone.scale.set(0.4, 0.18 + Math.sin(this.elapsed * 12 + partyIdx) * 0.05, 0.4);
+      }
+      partyIdx++;
+    }
+
     // Rotate showcase ball slowly in menu
     this.ballMesh.position.copy(this.ballPos);
     this.ballMesh.rotation.y += dt * 0.22;
     this.ballIndicator.position.set(this.ballPos.x, 0.05, this.ballPos.z);
     this.ballRing.position.set(this.ballPos.x, 0.07, this.ballPos.z);
 
-    // Dramatic low-angle heroic 3/4 Rocket League main menu camera
-    const dist = this.screen === 'garage' || this.screen === 'shop' ? 6.6 : 7.8;
-    const offsetX = this.screen === 'menu' ? -0.9 : 0;
-    const targetX = this.heroRig.root.position.x + Math.sin(this.orbitYaw) * dist;
-    const targetY = Math.max(1.15, 0.95 + Math.sin(this.orbitPitch) * dist * 0.62);
-    const targetZ = this.heroRig.root.position.z + Math.cos(this.orbitYaw) * dist;
+    // Dramatic low-angle heroic 3/4 Rocket League main menu camera (widens automatically when friends park beside you!)
+    const partyCount = this.screen !== 'garage' && this.screen !== 'shop' ? this.partyShowcaseCars.size : 0;
+    const hasParty = partyCount > 0;
+    const baseDist =
+      this.screen === 'garage' || this.screen === 'shop'
+        ? 6.6
+        : partyCount >= 4
+        ? 14.2
+        : hasParty
+        ? 11.2
+        : 7.8;
+    const offsetX = this.screen === 'menu' ? (hasParty ? -1.35 : -0.9) : hasParty ? -0.6 : 0;
+    const targetX = this.heroRig.root.position.x + Math.sin(this.orbitYaw) * baseDist;
+    const targetY = Math.max(1.25, (hasParty ? 1.5 : 0.95) + Math.sin(this.orbitPitch) * baseDist * 0.62);
+    const targetZ = this.heroRig.root.position.z + Math.cos(this.orbitYaw) * baseDist;
 
     _camDesired.set(targetX, targetY, targetZ);
     _camLook.set(
       this.heroRig.root.position.x + offsetX,
-      this.screen === 'garage' || this.screen === 'shop' ? 0.92 : 1.02,
-      this.heroRig.root.position.z - 0.15
+      this.screen === 'garage' || this.screen === 'shop' ? 0.92 : hasParty ? 1.25 : 1.02,
+      this.heroRig.root.position.z + (hasParty ? 0.45 : -0.15)
     );
 
     const k = 1 - Math.exp(-5.5 * dt);
@@ -1251,6 +2216,84 @@ export class RocketLeagueEngine {
   }
 
   private updateMatch(dt: number): void {
+    // Handle online multiplayer loop (server owns timer, scores, goals, countdown, and authoritative ball!)
+    if (this.onlineMode) {
+      if (this.goFlash > 0) this.goFlash = Math.max(0, this.goFlash - dt);
+      if (this.goalPauseTimer > 0) {
+        this.goalPauseTimer = Math.max(0, this.goalPauseTimer - dt);
+        this.stepPhysics(dt * 0.35, false);
+      } else if (this.countdown > 0) {
+        this.sound.updateContinuous(0, false, false);
+      } else {
+        this.stepPhysics(dt, true);
+      }
+
+      // Smoothly interpolate remote players
+      const rLerp = 1 - Math.exp(-14 * dt);
+      for (const rec of this.remoteCars.values()) {
+        const c = rec.entity;
+        c.pos.lerp(rec.targetPos, rLerp);
+        c.vel.copy(rec.targetVel);
+        let dYaw = rec.targetYaw - c.yaw;
+        while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+        while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+        c.yaw += dYaw * rLerp;
+        c.airPitch = THREE.MathUtils.damp(c.airPitch, rec.targetPitch, 14, dt);
+        c.airRoll = THREE.MathUtils.damp(c.airRoll, rec.targetRoll, 14, dt);
+        c.boosting = rec.targetBoosting;
+        c.rig.root.position.copy(c.pos);
+        c.rig.root.rotation.set(0, c.yaw, 0);
+        c.rig.bodyGroup.rotation.order = 'YXZ';
+        c.rig.bodyGroup.rotation.set(c.airPitch, 0, c.airRoll);
+        const coneScaleY = c.boosting ? 1.3 + Math.random() * 0.55 : 0.16;
+        const coneScaleXZ = c.boosting ? 1.0 : 0.42;
+        for (const cone of c.rig.boostCones) cone.scale.set(coneScaleXZ, coneScaleY, coneScaleXZ);
+      }
+
+      // Blend local ball gently to server-authoritative ball
+      const bDistSq = this.ballPos.distanceToSquared(this.onlineBallTarget);
+      if (bDistSq > 100) {
+        this.ballPos.copy(this.onlineBallTarget);
+        this.ballVel.copy(this.onlineBallVelTarget);
+      } else {
+        const bLerp = 1 - Math.exp(-16 * dt);
+        this.ballPos.lerp(this.onlineBallTarget, bLerp);
+        this.ballVel.lerp(this.onlineBallVelTarget, bLerp * 0.85);
+      }
+      this.ballMesh.position.copy(this.ballPos);
+      this.ballIndicator.position.set(this.ballPos.x, 0.05, this.ballPos.z);
+      this.ballRing.position.set(this.ballPos.x, 0.07, this.ballPos.z);
+
+      // Stream local player transform ~20 Hz
+      this.onlineSendAccum += dt;
+      if (this.onlineSendAccum >= 0.05 && this.onOnlineCarUpdate) {
+        this.onlineSendAccum = 0;
+        const p = this.cars.find((c) => c.isPlayer);
+        if (p) {
+          this.onOnlineCarUpdate({
+            x: p.pos.x,
+            y: p.pos.y,
+            z: p.pos.z,
+            vx: p.vel.x,
+            vy: p.vel.y,
+            vz: p.vel.z,
+            yaw: p.yaw,
+            pitch: p.flipTimer > 0 ? p.flipVisualPitch : p.airPitch,
+            roll: p.flipTimer > 0 ? p.flipVisualRoll : p.airRoll,
+            boosting: p.boosting,
+          });
+        }
+      }
+
+      this.updateMatchCamera(dt);
+      this.hudEmitAccum += dt;
+      if (this.hudEmitAccum >= 0.05) {
+        this.hudEmitAccum = 0;
+        this.emitHud();
+      }
+      return;
+    }
+
     // Handle countdown
     if (this.countdown > 0) {
       this.countdownAccum += dt;
@@ -1327,6 +2370,10 @@ export class RocketLeagueEngine {
         }
         this.stepPhysics(dt, true);
       }
+    } else if (this.matchConfig?.kind === 'rings') {
+      this.ringsTimer += dt;
+      this.stepPhysics(dt, true);
+      this.updateRingsLogic(dt);
     } else {
       // Standard / Free Play / Match timer
       if (this.matchConfig?.kind === 'match' && this.matchConfig.durationSec > 0 && !this.isOvertime) {
@@ -1368,6 +2415,10 @@ export class RocketLeagueEngine {
         let boost = false;
         let jump = false;
         let drift = false;
+        let pitchUp = false;
+        let pitchDown = false;
+        let analogPitch: number | null = null;
+        let airRollMode: 'none' | 'free' | 'left' | 'right' = 'none';
 
         if (acceptInput) {
           if (car.isPlayer) {
@@ -1375,15 +2426,38 @@ export class RocketLeagueEngine {
             const kBack = this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0;
             const kLeft = this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0;
             const kRight = this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0;
-            throttle = kFwd - kBack || this.virtual.throttle;
-            steer = kLeft - kRight || this.virtual.steer;
+            const keyThrottle = kFwd - kBack;
+            const keySteer = kLeft - kRight;
+            throttle = Math.abs(this.virtual.throttle) > 0.04 ? this.virtual.throttle : keyThrottle;
+            steer = Math.abs(this.virtual.steer) > 0.04 ? this.virtual.steer : keySteer;
             boost = this.keys.has('KeyF') || this.keys.has('KeyJ') || this.pointerBoost || this.virtual.boost;
             drift = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.virtual.drift;
+
+            // Always Air Roll RIGHT (even when steering left or facing the opposite way!)
+            if (
+              !car.onGround &&
+              (this.keys.has('KeyE') ||
+                this.keys.has('KeyQ') ||
+                drift ||
+                this.virtual.airRoll ||
+                this.virtual.airRollRight ||
+                this.virtual.airRollLeft)
+            ) {
+              airRollMode = 'right';
+            }
+
+            if (this.virtual.analogActive) {
+              analogPitch = THREE.MathUtils.clamp(this.virtual.airPitchInput ?? 0, -1, 1);
+            } else {
+              pitchUp = Boolean(this.virtual.pitchUp);
+              pitchDown = Boolean(this.virtual.pitchDown);
+            }
             if (this.jumpEdge) {
               jump = true;
               this.jumpEdge = false;
             }
           } else {
+            if (this.onlineMode) continue;
             const ai = this.computeBotInput(car);
             throttle = ai.throttle;
             steer = ai.steer;
@@ -1391,9 +2465,12 @@ export class RocketLeagueEngine {
             jump = ai.jump;
             drift = ai.drift;
           }
+        } else if (this.onlineMode && !car.isPlayer) {
+          continue;
         }
 
-        this.integrateCar(car, throttle, steer, boost, jump, drift, sdt);
+        car.prevPos.copy(car.pos);
+        this.integrateCar(car, throttle, steer, boost, jump, drift, sdt, pitchUp, pitchDown, analogPitch, airRollMode);
         this.checkBoostPads(car);
       }
 
@@ -1423,7 +2500,8 @@ export class RocketLeagueEngine {
         }
       }
 
-      // Ball physics
+      // Ball physics (skip during Rings Mode!)
+      if (this.matchConfig?.kind === 'rings') continue;
       const gravity = isHoops ? 17.5 : isPuck ? 26 : 22.5;
       this.ballVel.y -= gravity * sdt;
       this.ballPos.addScaledVector(this.ballVel, sdt);
@@ -1469,7 +2547,7 @@ export class RocketLeagueEngine {
       if (Math.abs(this.ballPos.z) > FIELD.HALF_L - ballR) {
         if (inGoalX && inGoalY) {
           const scoredIntoOrange = this.ballPos.z < 0;
-          if (Math.abs(this.ballPos.z) > FIELD.HALF_L + ballR * 0.45 && this.goalPauseTimer <= 0 && this.trainingResetDelay <= 0) {
+          if (!this.onlineMode && Math.abs(this.ballPos.z) > FIELD.HALF_L + ballR * 0.45 && this.goalPauseTimer <= 0 && this.trainingResetDelay <= 0) {
             this.onGoalScored(scoredIntoOrange ? 'blue' : 'orange');
           }
           // Back of goal net cap
@@ -1572,8 +2650,13 @@ export class RocketLeagueEngine {
     wantBoost: boolean,
     wantJump: boolean,
     drift: boolean,
-    dt: number
+    dt: number,
+    pitchUp = false,
+    pitchDown = false,
+    analogPitch: number | null = null,
+    airRollMode: 'none' | 'free' | 'left' | 'right' = 'none'
   ): void {
+    const isRings = this.matchConfig?.kind === 'rings';
     const fx = -Math.sin(car.yaw);
     const fz = -Math.cos(car.yaw);
     const rx = Math.cos(car.yaw);
@@ -1582,9 +2665,8 @@ export class RocketLeagueEngine {
     const forwardSpeed = car.vel.x * fx + car.vel.z * fz;
     const lateralSpeed = car.vel.x * rx + car.vel.z * rz;
 
-    // Ground acceleration / brake / reverse
-    const maxSpeed = 30.5;
-    const maxBoostSpeed = 42.5;
+    const maxSpeed = isRings ? 34 : 30.5;
+    const maxBoostSpeed = isRings ? 46 : 42.5;
 
     if (car.onGround) {
       const accel = throttle >= 0 ? 36 : 30;
@@ -1592,72 +2674,118 @@ export class RocketLeagueEngine {
         car.vel.x += fx * throttle * accel * dt;
         car.vel.z += fz * throttle * accel * dt;
       } else {
-        // Gentle coast drag
         car.vel.x *= Math.pow(0.28, dt);
         car.vel.z *= Math.pow(0.28, dt);
       }
 
-      // Lateral tire grip (lower during powerslide drift!)
-      const grip = drift ? 2.4 : 9.2;
+      const grip = drift ? 2.4 : 9.4;
       const dampLat = lateralSpeed * Math.exp(-grip * dt);
       const latDelta = dampLat - lateralSpeed;
       car.vel.x += rx * latDelta;
       car.vel.z += rz * latDelta;
 
-      // Steering curve scaled by speed
-      const speedFactor = THREE.MathUtils.clamp(Math.abs(forwardSpeed) / 7, 0.2, 1);
+      const speedFactor = THREE.MathUtils.clamp(Math.abs(forwardSpeed) / 7, 0.25, 1);
       const turnDir = forwardSpeed >= -1 ? 1 : -1;
-      const turnRate = (drift ? 3.5 : 2.55) * speedFactor * turnDir;
+      const turnRate = (drift ? 3.5 : 2.65) * speedFactor * turnDir;
       car.yaw += steer * turnRate * dt;
+      car.airPitch = THREE.MathUtils.damp(car.airPitch, 0, 12, dt);
+      car.airRoll = THREE.MathUtils.damp(car.airRoll, 0, 12, dt);
     } else {
-      // Responsive air control yaw
-      car.yaw += steer * 2.1 * dt;
-      // Subtle air pitch forward with throttle
-      if (car.flipTimer <= 0) {
-        car.flipVisualPitch = THREE.MathUtils.damp(car.flipVisualPitch, -throttle * 0.26, 6, dt);
+      // Authentic Rocket League Air Roll: ALWAYS spin RIGHT consistently regardless of direction/steering!
+      const rollSpinSpeed = 6.2; // crisp RL barrel-roll speed (rad/s)
+      if (airRollMode !== 'none') {
+        car.airRoll -= rollSpinSpeed * dt;
+        car.yaw += steer * (isRings ? 2.55 : 2.2) * dt;
+      } else {
+        const airTurnRate = isRings ? 2.85 : 2.45;
+        car.yaw += steer * airTurnRate * dt;
+        // Smoothly unwind multiple full spins back to upright banking
+        const wrapped = ((car.airRoll + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+        car.airRoll = THREE.MathUtils.damp(wrapped, steer * 0.42, 7.5, dt);
+      }
+
+      if (analogPitch !== null) {
+        // Direct analog thumb aiming: push stick UP -> nose aims UP, DOWN -> nose aims DOWN, center -> level hover!
+        const targetPitch = analogPitch * 1.15;
+        car.airPitch = THREE.MathUtils.damp(car.airPitch, targetPitch, 9.5, dt);
+      } else {
+        const pitchInput = (pitchUp ? 1 : 0) - (pitchDown ? 1 : 0);
+        if (pitchInput !== 0) {
+          car.airPitch = THREE.MathUtils.clamp(car.airPitch + pitchInput * 2.5 * dt, -1.05, 1.15);
+        } else {
+          const restPitch = isRings && wantBoost ? 0.14 : 0.0;
+          car.airPitch = THREE.MathUtils.damp(car.airPitch, restPitch, 2.8, dt);
+        }
+      }
+
+      // Gentle air stabilization so carving mid-air feels silky like Rocket League
+      if (isRings) {
+        const dampLat = lateralSpeed * Math.exp(-2.8 * dt);
+        const latDelta = dampLat - lateralSpeed;
+        car.vel.x += rx * latDelta;
+        car.vel.z += rz * latDelta;
       }
     }
 
-    // Jump & Directional Flip Dodge
+    // Authentic Rocket League Jump (1st tap) & Guaranteed Flip Dodge (2nd tap!)
     if (wantJump) {
       if (car.onGround) {
-        car.vel.y = 11.4;
+        car.vel.y = isRings ? 13.5 : 11.4;
         car.onGround = false;
         car.hasDoubleJump = true;
+        car.airPitch = isRings ? 0.28 : 0.12;
         if (car.isPlayer) this.sound.playJump(false);
       } else if (car.hasDoubleJump) {
         car.hasDoubleJump = false;
-        if (Math.abs(throttle) > 0.2 || Math.abs(steer) > 0.2) {
-          // Crisp directional flip dodge!
-          car.flipTimer = 0.42;
-          car.flipDirX = steer;
-          car.flipDirZ = throttle;
-          const dashFwd = throttle * 16.5;
-          const dashSide = -steer * 13.5;
-          car.vel.x += fx * dashFwd + rx * dashSide;
-          car.vel.z += fz * dashFwd + rz * dashSide;
-          car.vel.y = Math.max(car.vel.y * 0.25, 3.8);
-          this.spawnBurst(car.pos, '#e0f2fe', 8, 9);
-        } else {
-          // Vertical double jump
-          car.vel.y += 9.8;
-        }
+        const flipInputY = analogPitch !== null ? analogPitch : throttle;
+        const hasDir = Math.abs(flipInputY) > 0.12 || Math.abs(steer) > 0.12;
+        // If no direction is held, ALWAYS perform a crisp Front Flip (شقلبة أمامية)!
+        const dirZ = hasDir ? flipInputY : 1;
+        const dirX = hasDir ? steer : 0;
+        const mag = Math.hypot(dirX, dirZ) || 1;
+        const nz = dirZ / mag;
+        const nx = dirX / mag;
+
+        car.flipTimer = 0.44;
+        car.flipDirX = nx;
+        car.flipDirZ = nz;
+        const dashFwd = nz * 17.5;
+        const dashSide = -nx * 14.0;
+        car.vel.x += fx * dashFwd + rx * dashSide;
+        car.vel.z += fz * dashFwd + rz * dashSide;
+        car.vel.y = Math.max(car.vel.y * 0.35 + (isRings ? 6.0 : 3.2), isRings ? 7.0 : 4.5);
+        this.spawnBurst(car.pos, '#7dd3fc', 12, 11);
         if (car.isPlayer) this.sound.playJump(true);
       }
     }
 
-    // Rocket Boost
+    // Authentic 3D Rocket Boost: strictly accelerates along the car's nose direction!
     car.boosting = wantBoost && car.boost > 0.5;
     if (car.boosting) {
-      const freeBoost = this.matchConfig?.kind === 'freeplay' || this.matchConfig?.kind === 'training';
+      const freeBoost =
+        this.matchConfig?.kind === 'freeplay' ||
+        this.matchConfig?.kind === 'training' ||
+        isRings;
       if (!freeBoost) car.boost = Math.max(0, car.boost - 32 * dt);
-      const boostAccel = car.onGround ? 38 : 30;
-      car.vel.x += fx * boostAccel * dt;
-      car.vel.z += fz * boostAccel * dt;
-      if (!car.onGround && throttle > 0) {
-        car.vel.y += 16 * dt; // Aerial flying boost lift!
+
+      if (car.onGround) {
+        car.vel.x += fx * 38 * dt;
+        car.vel.z += fz * 38 * dt;
+      } else {
+        const boostPower = isRings ? 42 : 38;
+        const cosP = Math.cos(car.airPitch);
+        const sinP = Math.sin(car.airPitch);
+        // True 3D nose-vector propulsion
+        car.vel.x += fx * boostPower * cosP * dt;
+        car.vel.z += fz * boostPower * cosP * dt;
+        // Authentic upward rocket thrust + subtle hover lift so aiming straight flies level!
+        const hoverAssist = isRings ? 15.0 : 21.0;
+        car.vel.y += (sinP * boostPower + hoverAssist) * dt;
+        if (car.vel.y > 26) car.vel.y = 26;
+        if (car.vel.y < -26) car.vel.y = -26;
       }
-      if (Math.random() < (this.isSoftwareGl ? 0.35 : 0.75)) {
+
+      if (Math.random() < (this.isSoftwareGl ? 0.35 : 0.8)) {
         const bDef = BOOSTS.find((b) => b.id === this.loadout.boost) || BOOSTS[0];
         this.spawnExhaust(car, bDef.outer);
       }
@@ -1673,40 +2801,77 @@ export class RocketLeagueEngine {
     }
 
     // Gravity & Integrate position
-    car.vel.y -= 26.5 * dt;
+    if (isRings && this.ringsHoverTimer > 0 && car.isPlayer) {
+      this.ringsHoverTimer = Math.max(0, this.ringsHoverTimer - dt);
+      car.vel.y *= Math.pow(0.15, dt);
+    } else {
+      const gravity = isRings ? 14.5 : 24.5;
+      car.vel.y -= gravity * dt;
+    }
+    if (isRings && !car.onGround && !car.boosting) {
+      car.vel.y *= Math.pow(0.76, dt);
+    }
     car.pos.addScaledVector(car.vel, dt);
 
-    if (car.pos.y <= 0) {
+    // Floor / Floating Pads collision
+    if (isRings) {
+      let landed = false;
+      for (const pad of this.ringsPads) {
+        if (
+          Math.abs(car.pos.x - pad.x) <= pad.halfW &&
+          Math.abs(car.pos.z - pad.z) <= pad.halfL &&
+          car.prevPos.y >= pad.y - 0.8 &&
+          car.pos.y <= pad.y &&
+          car.vel.y <= 0.5
+        ) {
+          car.pos.y = pad.y;
+          car.vel.y = 0;
+          car.onGround = true;
+          car.hasDoubleJump = true;
+          car.airPitch = 0;
+          car.airRoll = 0;
+          landed = true;
+          break;
+        }
+      }
+      if (!landed) {
+        car.onGround = false;
+      }
+    } else if (car.pos.y <= 0) {
       car.pos.y = 0;
       if (car.vel.y < -8 && car.isPlayer) this.shakeIntensity = 0.14;
       car.vel.y = 0;
       car.onGround = true;
       car.hasDoubleJump = true;
+      car.airPitch = 0;
+      car.airRoll = 0;
       if (car.flipTimer <= 0) {
         car.flipVisualPitch = THREE.MathUtils.damp(car.flipVisualPitch, 0, 14, dt);
         car.flipVisualRoll = THREE.MathUtils.damp(car.flipVisualRoll, 0, 14, dt);
       }
     }
 
-    // Arena wall clamping for cars
-    const pad = 1.9;
-    if (Math.abs(car.pos.x) > FIELD.HALF_W - pad) {
-      car.pos.x = Math.sign(car.pos.x) * (FIELD.HALF_W - pad);
-      car.vel.x *= -0.35;
-    }
-    if (Math.abs(car.pos.z) > FIELD.HALF_L - pad) {
-      const insideGoal = Math.abs(car.pos.x) < FIELD.GOAL_HALF_W - pad;
-      const limitZ = insideGoal ? FIELD.HALF_L + FIELD.GOAL_DEPTH - pad : FIELD.HALF_L - pad;
-      if (Math.abs(car.pos.z) > limitZ) {
-        car.pos.z = Math.sign(car.pos.z) * limitZ;
-        car.vel.z *= -0.35;
+    // Arena wall clamping for cars (disabled in Rings Mode so player flies freely!)
+    if (!isRings) {
+      const pad = 1.9;
+      if (Math.abs(car.pos.x) > FIELD.HALF_W - pad) {
+        car.pos.x = Math.sign(car.pos.x) * (FIELD.HALF_W - pad);
+        car.vel.x *= -0.35;
+      }
+      if (Math.abs(car.pos.z) > FIELD.HALF_L - pad) {
+        const insideGoal = Math.abs(car.pos.x) < FIELD.GOAL_HALF_W - pad;
+        const limitZ = insideGoal ? FIELD.HALF_L + FIELD.GOAL_DEPTH - pad : FIELD.HALF_L - pad;
+        if (Math.abs(car.pos.z) > limitZ) {
+          car.pos.z = Math.sign(car.pos.z) * limitZ;
+          car.vel.z *= -0.35;
+        }
       }
     }
 
     // Flip animation update
     if (car.flipTimer > 0) {
       car.flipTimer = Math.max(0, car.flipTimer - dt);
-      const t = 1 - car.flipTimer / 0.42;
+      const t = 1 - car.flipTimer / 0.44;
       car.flipVisualPitch = -car.flipDirZ * t * Math.PI * 2;
       car.flipVisualRoll = car.flipDirX * t * Math.PI * 2;
       if (car.flipTimer === 0) {
@@ -1715,28 +2880,31 @@ export class RocketLeagueEngine {
       }
     }
 
-    // Sync 3D visuals
+    // Sync 3D visuals with YXZ order so Air Roll spins crisply around the tilted nose!
     car.rig.root.position.copy(car.pos);
     car.rig.root.rotation.set(0, car.yaw, 0);
+    car.rig.bodyGroup.rotation.order = 'YXZ';
 
-    const bodyPitch = car.flipTimer > 0 ? car.flipVisualPitch : car.flipVisualPitch + (car.boosting ? -0.05 : 0);
-    const bodyRoll = car.flipTimer > 0 ? car.flipVisualRoll : THREE.MathUtils.clamp(-steer * (Math.abs(forwardSpeed) / 36) * 0.14, -0.18, 0.18);
+    const bodyPitch =
+      car.flipTimer > 0 ? car.flipVisualPitch : car.airPitch + (car.boosting && car.onGround ? -0.04 : 0);
+    const bodyRoll =
+      car.flipTimer > 0
+        ? car.flipVisualRoll
+        : car.airRoll + THREE.MathUtils.clamp(-steer * (Math.abs(forwardSpeed) / 36) * 0.14, -0.18, 0.18);
     car.rig.bodyGroup.rotation.set(bodyPitch, 0, bodyRoll);
 
-    // Steering & wheel spin
     car.steerVisual = THREE.MathUtils.damp(car.steerVisual, steer * 0.48, 12, dt);
     for (const fp of car.rig.frontWheelSteer) fp.rotation.y = car.steerVisual;
     car.wheelSpin -= forwardSpeed * dt * 1.9;
     for (const w of car.rig.wheels) w.rotation.x = car.wheelSpin;
 
-    // Boost jet flame cone scale
-    const coneScaleY = car.boosting ? 1.15 + Math.random() * 0.55 : throttle > 0.2 ? 0.28 : 0.12;
-    const coneScaleXZ = car.boosting ? 0.95 : 0.42;
+    const coneScaleY = car.boosting ? 1.3 + Math.random() * 0.65 : throttle > 0.2 ? 0.28 : 0.12;
+    const coneScaleXZ = car.boosting ? 1.0 : 0.42;
     for (const c of car.rig.boostCones) {
       c.scale.set(coneScaleXZ, coneScaleY, coneScaleXZ);
     }
     if (car.rig.boostLights) {
-      car.rig.boostLights.intensity = car.boosting ? 2.8 : 0.35;
+      car.rig.boostLights.intensity = car.boosting ? 3.2 : 0.35;
     }
   }
 
@@ -1904,6 +3072,27 @@ export class RocketLeagueEngine {
         Math.max(1.2, THREE.MathUtils.lerp(player.pos.y + 1.5, this.ballPos.y, 0.62)),
         THREE.MathUtils.lerp(player.pos.z, this.ballPos.z, 0.72)
       );
+    } else if (this.matchConfig?.kind === 'rings' && this.ringsData) {
+      // Aerial Rings Camera: frames the flying car and looks smoothly toward the next floating ring!
+      const nextRing = this.ringsData.rings[this.ringsCurrentIdx];
+      _camDesired.set(
+        player.pos.x + Math.sin(player.yaw) * (dist + 1.5),
+        player.pos.y + height + 1.2 - Math.sin(player.airPitch) * 2.2,
+        player.pos.z + Math.cos(player.yaw) * (dist + 1.5)
+      );
+      if (nextRing) {
+        _camLook.set(
+          THREE.MathUtils.lerp(player.pos.x - Math.sin(player.yaw) * 10, nextRing.x, 0.42),
+          THREE.MathUtils.lerp(player.pos.y + 1.6, nextRing.y, 0.48),
+          THREE.MathUtils.lerp(player.pos.z - Math.cos(player.yaw) * 10, nextRing.z, 0.42)
+        );
+      } else {
+        _camLook.set(
+          player.pos.x - Math.sin(player.yaw) * 14,
+          player.pos.y + 1.8,
+          player.pos.z - Math.cos(player.yaw) * 14
+        );
+      }
     } else {
       // Car Cam
       _camDesired.set(
@@ -1969,16 +3158,110 @@ export class RocketLeagueEngine {
     (this.arena.blueGoalGlow.material as THREE.MeshBasicMaterial).opacity = gPulse;
   }
 
+  private updateRingsLogic(dt: number): void {
+    const data = this.ringsData;
+    const player = this.cars.find((c) => c.isPlayer);
+    if (!data || !player) return;
+
+    player.boost = 100; // Unlimited rocket boost in Rings Mode!
+
+    const target = data.rings[this.ringsCurrentIdx];
+    if (target) {
+      if (this.ringsBeacon) {
+        this.ringsBeacon.position.set(
+          target.x,
+          target.y + target.radius + 2.8 + Math.sin(this.elapsed * 5) * 0.7,
+          target.z
+        );
+        this.ringsBeacon.rotation.y += dt * 3;
+      }
+
+      // Swept segment-to-point distance check so supersonic flights NEVER tunnel past a ring!
+      const ax = player.prevPos.x;
+      const ay = player.prevPos.y + 0.9;
+      const az = player.prevPos.z;
+      const bx = player.pos.x;
+      const by = player.pos.y + 0.9;
+      const bz = player.pos.z;
+      const abx = bx - ax;
+      const aby = by - ay;
+      const abz = bz - az;
+      const lenSq = abx * abx + aby * aby + abz * abz;
+      let t = 0;
+      if (lenSq > 1e-6) {
+        t = ((target.x - ax) * abx + (target.y - ay) * aby + (target.z - az) * abz) / lenSq;
+        t = THREE.MathUtils.clamp(t, 0, 1);
+      }
+      const cx = ax + abx * t;
+      const cy = ay + aby * t;
+      const cz = az + abz * t;
+      const dist = Math.hypot(cx - target.x, cy - target.y, cz - target.z);
+
+      if (dist <= target.radius + 2.2) {
+        this.sound.playRingPass(target.isFinish);
+        this.spawnBurst(_v1.set(target.x, target.y, target.z), target.isFinish ? '#facc15' : '#22c55e', 20, 18);
+        const passedMesh = this.ringsMeshes[this.ringsCurrentIdx];
+        if (passedMesh) {
+          const mat = passedMesh.material as THREE.MeshStandardMaterial;
+          mat.color.set('#22c55e');
+          mat.emissive.set('#22c55e');
+          mat.emissiveIntensity = 0.35;
+          mat.transparent = true;
+          mat.opacity = 0.4;
+        }
+        // Save checkpoint cleanly at this floating ring's real aerial altitude!
+        this.ringsCheckpoint.set(target.x, Math.max(2.0, target.y - 0.8), target.z);
+        this.ringsCheckpointYaw = target.yaw;
+        this.ringsCheckpointAir = true;
+        this.ringsCurrentIdx += 1;
+
+        if (this.ringsCurrentIdx >= data.rings.length) {
+          this.finishMatch();
+          return;
+        }
+        const nextRing = data.rings[this.ringsCurrentIdx];
+        const nextMesh = this.ringsMeshes[this.ringsCurrentIdx];
+        if (nextMesh && nextRing) {
+          const mat = nextMesh.material as THREE.MeshStandardMaterial;
+          mat.emissiveIntensity = 2.2;
+        }
+        this.emitHud();
+      }
+    }
+
+    // Rescue cleanly if player falls far below the floating skyway or drifts way off course
+    const fellTooLow = player.pos.y < -18;
+    const nearCourse = data.trackPoints.some(
+      (pt) => Math.hypot(player.pos.x - pt.x, player.pos.z - pt.z) < 52
+    );
+    if (fellTooLow || !nearCourse) {
+      this.respawnAtRingsCheckpoint();
+    }
+  }
+
   private finishMatch(): void {
     if (!this.matchConfig) return;
     this.screen = 'postmatch';
     this.sound.updateContinuous(0, false, false);
 
     const isTraining = this.matchConfig.kind === 'training';
-    const won = isTraining ? this.trainingMade > 0 : this.blueScore > this.orangeScore;
+    const isRings = this.matchConfig.kind === 'rings';
+    const won = isRings ? true : isTraining ? this.trainingMade > 0 : this.blueScore > this.orangeScore;
     const totalShots = this.matchConfig.trainingPack?.shots.length || 0;
-    const xpEarned = isTraining ? 80 + this.trainingMade * 40 : won ? 260 + this.playerGoals * 50 : 120 + this.playerGoals * 30;
-    const creditsEarned = isTraining ? 60 + this.trainingMade * 25 : won ? 180 + this.playerGoals * 30 : 75;
+    const xpEarned = isRings
+      ? 140 + (this.matchConfig.ringsLevel || 1) * 6
+      : isTraining
+      ? 80 + this.trainingMade * 40
+      : won
+      ? 260 + this.playerGoals * 50
+      : 120 + this.playerGoals * 30;
+    const creditsEarned = isRings
+      ? 90 + (this.matchConfig.ringsLevel || 1) * 4
+      : isTraining
+      ? 60 + this.trainingMade * 25
+      : won
+      ? 180 + this.playerGoals * 30
+      : 75;
     const mmrDelta = this.matchConfig.ranked ? (won ? 18 : -14) : 0;
 
     this.onMatchEnd({
@@ -1994,6 +3277,9 @@ export class RocketLeagueEngine {
       isTraining,
       trainingMade: isTraining ? this.trainingMade : undefined,
       trainingTotal: isTraining ? totalShots : undefined,
+      isRings,
+      ringsLevel: isRings ? this.matchConfig.ringsLevel || 1 : undefined,
+      ringsTimeSec: isRings ? this.ringsTimer : undefined,
       isTournament: this.matchConfig.playlist === 'tournament',
       tournamentRound: this.matchConfig.tournamentRound,
       matchTitle: this.matchConfig.title,
@@ -2030,6 +3316,15 @@ export class RocketLeagueEngine {
               attemptStatus: this.trainingStatus,
             }
           : null,
+      rings:
+        this.matchConfig?.kind === 'rings' && this.ringsData
+          ? {
+              level: this.ringsData.level,
+              passed: this.ringsCurrentIdx,
+              total: this.ringsData.rings.length,
+              timerSec: this.ringsTimer,
+            }
+          : null,
       matchTitle: this.customArenaName
         ? `${this.customArenaName}${this.customBallName ? ` · ${this.customBallName}` : ''}`
         : this.matchConfig?.title || 'MATCH',
@@ -2037,6 +3332,13 @@ export class RocketLeagueEngine {
       mutator: this.matchConfig?.mutator || 'standard',
       rumbleReady: this.rumbleTimer <= 0,
       rumbleName: this.rumbleName,
+      onlineInfo: this.onlineMode
+        ? {
+            mode: this.onlineRoomMode,
+            code: this.onlineRoomCode,
+            playerCount: this.onlinePlayerCount,
+          }
+        : null,
     });
   }
 
@@ -2056,7 +3358,16 @@ export class RocketLeagueEngine {
     dom.removeEventListener('contextmenu', this.handleContextMenu);
     dom.removeEventListener('webglcontextlost', this.handleContextLost);
 
+    this.clearRingsCourse();
     this.clearMatchCars();
+    for (const rec of this.partyShowcaseCars.values()) {
+      this.scene.remove(rec.rig.root);
+      this.disposeNameplateSprite(rec.nameSprite);
+      rec.rig.dispose();
+    }
+    this.partyShowcaseCars.clear();
+    this.disposeNameplateSprite(this.heroNameSprite);
+    this.heroNameSprite = null;
     this.heroRig.dispose();
     if (this.customArenaNode) {
       this.scene.remove(this.customArenaNode);
