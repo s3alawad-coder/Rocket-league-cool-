@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud';
 import { MainMenu } from './components/MainMenu';
+import { OfflineIndicator } from './components/PWAInstallButton';
 import type { OnlineModalTab } from './components/OnlineModal';
 
 const CareerPanel = lazy(() => import('./components/CareerPanel').then((m) => ({ default: m.CareerPanel })));
@@ -1233,6 +1234,7 @@ export default function App() {
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#050d1a]">
+      <OfflineIndicator language={options.language} />
       {/* Dedicated persistent WebGL container */}
       <div ref={mountRef} className="w-full h-full" />
 

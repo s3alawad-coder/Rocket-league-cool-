@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { CheckCircle2, Volume2, VolumeX } from 'lucide-react';
 import { CareerStats, GameOptions, MatchConfig, Screen } from '../types';
 import { BottomBar } from './BottomBar';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface MainMenuProps {
   stats: CareerStats;
@@ -131,8 +132,9 @@ export function MainMenu({
 
   return (
     <div className="fixed inset-0 z-20 pointer-events-none select-none overflow-hidden">
-      {/* Subtle top-right audio / language utility chips (kept compact & clean) */}
+      {/* Subtle top-right install / audio / language utility chips (kept compact & clean) */}
       <div className="fixed top-3 right-3 z-30 flex items-center gap-1.5 pointer-events-auto">
+        <PWAInstallButton language={options.language} />
         <button
           onClick={onToggleLanguage}
           className="px-2.5 py-1 text-[10px] font-display font-bold uppercase tracking-wider text-sky-100 bg-[#081529]/85 border border-sky-400/35 hover:border-white cursor-pointer"

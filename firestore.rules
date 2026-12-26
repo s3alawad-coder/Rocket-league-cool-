@@ -216,8 +216,10 @@ service cloud.firestore {
     // === 3. Public Community Gallery (Non-PII Public Car Showcase) ===
     match /communityCars/{carId} {
       // Non-PII public catalog so all players can browse and download cars with images
-      allow get: if isValidId(carId) && resource.data.ownerId is string;
-      allow list: if resource.data.ownerId is string && resource.data.ownerId.size() > 0;
+      allow get: if isValidId(carId);
+      allow list: if resource.data.downloads >= 0
+        && request.query.limit != null
+        && request.query.limit <= 60;
 
       allow create: if isVerified()
         && isValidId(carId)
@@ -250,9 +252,8 @@ service cloud.firestore {
 
     // === 4. Non-PII Friend Directory (Friend Code Lookup) ===
     match /friendProfiles/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && resource.data.ownerId is string;
+      allow get: if isSignedIn() && isValidId(userId);
       allow list: if isSignedIn()
-        && resource.data.ownerId is string
         && isValidCode6(resource.data.friendCode)
         && request.query.limit != null
         && request.query.limit <= 5;

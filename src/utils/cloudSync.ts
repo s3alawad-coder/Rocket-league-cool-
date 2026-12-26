@@ -155,7 +155,7 @@ export async function fetchCloudCommunityCars(): Promise<CommunityGalleryItem[]>
   try {
     const q = query(
       collection(db, path),
-      where('ownerId', '!=', ''),
+      where('downloads', '>=', 0),
       limit(60)
     );
     const snap = await getDocs(q);
