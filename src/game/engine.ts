@@ -337,8 +337,8 @@ export class RocketLeagueEngine {
     this.keyLight = new THREE.DirectionalLight('#ffecc7', 2.25);
     this.keyLight.position.set(36, 56, 38);
     this.keyLight.castShadow = !this.isSoftwareGl;
-    this.keyLight.shadow.mapSize.width = 2048;
-    this.keyLight.shadow.mapSize.height = 2048;
+    this.keyLight.shadow.mapSize.width = 1024;
+    this.keyLight.shadow.mapSize.height = 1024;
     this.keyLight.shadow.camera.near = 10;
     this.keyLight.shadow.camera.far = 160;
     const d = 56;
@@ -416,11 +416,13 @@ export class RocketLeagueEngine {
     this.botSettings = loadBotSettings();
     this.savedCars = loadSavedCars();
     const restoreAllAssets = async () => {
+      if (this.disposed) return;
       const slots: CustomAssetSlot[] = ['player_car', 'bot_car', 'ball', 'arena'];
       for (const slot of slots) {
+        if (this.disposed) return;
         try {
           const saved = await loadCustomAsset(slot);
-          if (!saved) continue;
+          if (!saved || this.disposed) continue;
           if (slot === 'player_car') {
             this.customGlbYawDeg = saved.meta.yawOffsetDeg || 0;
             this.customGlbColorMode = saved.meta.colorMode || 'auto';
@@ -458,22 +460,10 @@ export class RocketLeagueEngine {
           // ignore invalid saved model
         }
       }
-      // Pre-warm saved car custom 3D templates for instant per-bot assignment
-      for (const sc of this.savedCars) {
-        if (sc.customFileHash && !this.hashTemplateCache.has(sc.customFileHash)) {
-          try {
-            const buf = await getDeduplicatedFile(sc.customFileHash);
-            if (buf) {
-              const tpl = await parseCustomGlb(buf, sc.customFileName || 'car.glb');
-              this.hashTemplateCache.set(sc.customFileHash, tpl);
-            }
-          } catch {
-            // ignore
-          }
-        }
-      }
     };
-    void restoreAllAssets();
+    window.setTimeout(() => {
+      if (!this.disposed) void restoreAllAssets();
+    }, 350);
 
     // Pooled particle meshes
     this.particleGeo = new THREE.SphereGeometry(0.45, 7, 6);

@@ -1,15 +1,4 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
-import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
-import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
-import { ColladaLoader } from 'three/examples/jsm/loaders/ColladaLoader.js';
-import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
-import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js';
-import { USDZLoader } from 'three/examples/jsm/loaders/USDZLoader.js';
-import { AMFLoader } from 'three/examples/jsm/loaders/AMFLoader.js';
-import { VRMLLoader } from 'three/examples/jsm/loaders/VRMLLoader.js';
-import { VTKLoader } from 'three/examples/jsm/loaders/VTKLoader.js';
 import { CarVisualRig } from './carBuilder';
 
 export const SUPPORTED_3D_EXTENSIONS = [
@@ -575,18 +564,23 @@ export async function parseRaw3dModel(
   let raw: THREE.Object3D;
 
   if (ext === 'fbx') {
+    const { FBXLoader } = await import('three/examples/jsm/loaders/FBXLoader.js');
     raw = new FBXLoader().parse(copy, '');
   } else if (ext === 'obj') {
+    const { OBJLoader } = await import('three/examples/jsm/loaders/OBJLoader.js');
     raw = new OBJLoader().parse(decodeText(copy));
   } else if (ext === 'stl') {
+    const { STLLoader } = await import('three/examples/jsm/loaders/STLLoader.js');
     const geo = new STLLoader().parse(copy);
     geo.computeVertexNormals();
     raw = new THREE.Mesh(geo, createDefaultPaintMat(fallbackColor));
   } else if (ext === 'dae') {
+    const { ColladaLoader } = await import('three/examples/jsm/loaders/ColladaLoader.js');
     const dae = new ColladaLoader().parse(decodeText(copy), '');
     if (!dae) throw new Error('Invalid DAE file');
     raw = dae.scene;
   } else if (ext === 'ply') {
+    const { PLYLoader } = await import('three/examples/jsm/loaders/PLYLoader.js');
     const geo = new PLYLoader().parse(copy);
     geo.computeVertexNormals();
     const hasColors = Boolean(geo.attributes.color);
@@ -595,18 +589,24 @@ export async function parseRaw3dModel(
       : createDefaultPaintMat(fallbackColor);
     raw = new THREE.Mesh(geo, mat);
   } else if (ext === '3mf') {
+    const { ThreeMFLoader } = await import('three/examples/jsm/loaders/3MFLoader.js');
     raw = new ThreeMFLoader().parse(copy);
   } else if (ext === 'usdz') {
+    const { USDZLoader } = await import('three/examples/jsm/loaders/USDZLoader.js');
     raw = new USDZLoader().parse(copy);
   } else if (ext === 'amf') {
+    const { AMFLoader } = await import('three/examples/jsm/loaders/AMFLoader.js');
     raw = new AMFLoader().parse(copy);
   } else if (ext === 'wrl' || ext === 'vrml') {
+    const { VRMLLoader } = await import('three/examples/jsm/loaders/VRMLLoader.js');
     raw = new VRMLLoader().parse(decodeText(copy), '');
   } else if (ext === 'vtk') {
+    const { VTKLoader } = await import('three/examples/jsm/loaders/VTKLoader.js');
     const geo = new VTKLoader().parse(copy, '');
     geo.computeVertexNormals();
     raw = new THREE.Mesh(geo, createDefaultPaintMat(fallbackColor));
   } else {
+    const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
     const gltf = await new GLTFLoader().parseAsync(copy, '');
     raw = gltf.scene;
   }

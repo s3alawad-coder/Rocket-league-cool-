@@ -1,22 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
-import { CareerPanel } from './components/CareerPanel';
-import { CustomAssetsModal } from './components/CustomAssetsModal';
-import {
-  ChallengesModal,
-  ClubPanel,
-  EventPanel,
-  NewsDrawer,
-} from './components/ExtraModals';
-import { GalleryModal } from './components/GalleryModal';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud';
-import { GaragePanel } from './components/GaragePanel';
 import { MainMenu } from './components/MainMenu';
-import { OnlineModal, OnlineModalTab } from './components/OnlineModal';
-import { OptionsPanel } from './components/OptionsPanel';
-import { PlayPanel } from './components/PlayPanel';
-import { RingsModal } from './components/RingsModal';
-import { ItemShopPanel, RocketPassPanel } from './components/ShopPassPanels';
-import { TrainingPanel } from './components/TrainingPanel';
+import type { OnlineModalTab } from './components/OnlineModal';
+
+const CareerPanel = lazy(() => import('./components/CareerPanel').then((m) => ({ default: m.CareerPanel })));
+const CustomAssetsModal = lazy(() => import('./components/CustomAssetsModal').then((m) => ({ default: m.CustomAssetsModal })));
+const ChallengesModal = lazy(() => import('./components/ExtraModals').then((m) => ({ default: m.ChallengesModal })));
+const ClubPanel = lazy(() => import('./components/ExtraModals').then((m) => ({ default: m.ClubPanel })));
+const EventPanel = lazy(() => import('./components/ExtraModals').then((m) => ({ default: m.EventPanel })));
+const NewsDrawer = lazy(() => import('./components/ExtraModals').then((m) => ({ default: m.NewsDrawer })));
+const GalleryModal = lazy(() => import('./components/GalleryModal').then((m) => ({ default: m.GalleryModal })));
+const GaragePanel = lazy(() => import('./components/GaragePanel').then((m) => ({ default: m.GaragePanel })));
+const OnlineModal = lazy(() => import('./components/OnlineModal').then((m) => ({ default: m.OnlineModal })));
+const OptionsPanel = lazy(() => import('./components/OptionsPanel').then((m) => ({ default: m.OptionsPanel })));
+const PlayPanel = lazy(() => import('./components/PlayPanel').then((m) => ({ default: m.PlayPanel })));
+const RingsModal = lazy(() => import('./components/RingsModal').then((m) => ({ default: m.RingsModal })));
+const ItemShopPanel = lazy(() => import('./components/ShopPassPanels').then((m) => ({ default: m.ItemShopPanel })));
+const RocketPassPanel = lazy(() => import('./components/ShopPassPanels').then((m) => ({ default: m.RocketPassPanel })));
+const TrainingPanel = lazy(() => import('./components/TrainingPanel').then((m) => ({ default: m.TrainingPanel })));
 import { onlineClient } from './online/onlineClient';
 import { OnlinePlayerProfile, OnlineRoomSnapshot } from './online/types';
 import { RocketLeagueEngine, VirtualControls } from './game/engine';
@@ -369,10 +370,6 @@ export default function App() {
       },
     });
     engineRef.current = engine;
-    const filesNow = loadStored3DFiles();
-    if (filesNow.length > 0) {
-      engine.preloadStored3DFiles(filesNow);
-    }
 
     return () => {
       engine.dispose();
@@ -412,10 +409,13 @@ export default function App() {
     }
   };
 
-  // Fetch public community gallery once auth state is settled
+  // Fetch public community gallery lazily in the background after initial load
   useEffect(() => {
     if (!authReady) return;
-    void refreshCommunityGallery();
+    const t = window.setTimeout(() => {
+      void refreshCommunityGallery();
+    }, 3500);
+    return () => window.clearTimeout(t);
   }, [authReady]);
 
   // Sync user's private saved Garage cars & Rings progress upon sign-in
@@ -1269,6 +1269,7 @@ export default function App() {
         />
       )}
 
+      <Suspense fallback={null}>
       {screen === 'play' && (
         <PlayPanel
           stats={stats}
@@ -1557,6 +1558,7 @@ export default function App() {
           onDeleteCommunityItem={handleDeleteCommunityItem}
         />
       )}
+      </Suspense>
     </div>
   );
 }
