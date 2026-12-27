@@ -44,6 +44,8 @@ import { createBallTexture, createContactShadowTexture } from './textures';
 
 interface CarEntity {
   id: string;
+  slotId?: string;
+  botIdx?: number;
   name: string;
   isPlayer: boolean;
   team: TeamColor;
@@ -130,6 +132,7 @@ export class RocketLeagueEngine {
   private botSettings: BotSettings = { ...DEFAULT_BOT_SETTINGS, names: [...DEFAULT_BOT_SETTINGS.names] };
   private savedCars: SavedCarDesign[] = [];
   private hashTemplateCache = new Map<string, THREE.Group>();
+  private loadingTemplateHashes = new Set<string>();
   // Rings 100-level state
   private ringsGroup: THREE.Group | null = null;
   private ringsData: RingsLevelData | null = null;
@@ -460,6 +463,8 @@ export class RocketLeagueEngine {
           // ignore invalid saved model
         }
       }
+      // Also preload any custom 3D files referenced by individual bot slots or saved cars
+      await this.ensureBotTemplatesLoaded();
     };
     window.setTimeout(() => {
       if (!this.disposed) void restoreAllAssets();
@@ -751,6 +756,104 @@ export class RocketLeagueEngine {
     this.scene.add(this.heroRig.root);
   }
 
+  private resolveBotVisual(slotId: string, team: TeamColor, idx: number) {
+    const botNames = this.botSettings.names.length > 0 ? this.botSettings.names : BOT_NAMES;
+    const slots = this.botSettings.slots || [];
+    const pickBotBody = (bi: number): CarLoadout['body'] => {
+      if (this.botSettings.bodyMode !== 'mixed') return this.botSettings.bodyMode;
+      return bi === 0 ? 'octane' : bi === 1 ? 'dominus' : 'fennec';
+    };
+
+    const slotCfg = slots.find((s) => s.slotId === slotId);
+    const savedDesign = slotCfg?.savedCarId
+      ? this.savedCars.find((sc) => sc.id === slotCfg.savedCarId)
+      : undefined;
+    const baseLoadout: CarLoadout = savedDesign
+      ? { ...savedDesign.loadout }
+      : {
+          ...this.loadout,
+          body: slotCfg?.body || pickBotBody(idx),
+          topper: 'none',
+          decal: team === 'blue' ? 'stripes' : idx % 2 === 0 ? 'flames' : 'tech',
+        };
+
+    let customTpl: THREE.Group | null = null;
+    let customYaw = 0;
+    let customMode: CustomColorMode = this.customBotColorMode;
+    let customOverrides = this.customBotMeshOverrides;
+
+    if (slotCfg?.customFileHash) {
+      // 1. Directly selected 3D file for this specific bot
+      customTpl = this.hashTemplateCache.get(slotCfg.customFileHash) || null;
+      customYaw = slotCfg.customYawDeg ?? 0;
+    } else if (savedDesign) {
+      // 2. Saved Garage Car design (with its own 3D file if attached)
+      customTpl =
+        savedDesign.customFileHash && this.hashTemplateCache.has(savedDesign.customFileHash)
+          ? this.hashTemplateCache.get(savedDesign.customFileHash) || null
+          : null;
+      customYaw = savedDesign.yawOffsetDeg;
+      customMode = savedDesign.colorMode;
+      customOverrides = savedDesign.meshOverrides || {};
+    } else if (
+      this.customBotTemplate &&
+      (slotCfg?.useSharedCustomBot === true || slotCfg?.useSharedCustomBot !== false)
+    ) {
+      // 3. Shared default custom bot 3D file (applies to every bot not explicitly forced to stock)
+      customTpl = this.customBotTemplate;
+      customYaw = this.customBotYawDeg;
+    }
+
+    const name =
+      slotCfg?.name ||
+      botNames[(team === 'blue' ? idx : idx + 3) % botNames.length] ||
+      BOT_NAMES[idx % BOT_NAMES.length];
+
+    return { baseLoadout, name, customTpl, customYaw, customMode, customOverrides };
+  }
+
+  private async ensureBotTemplatesLoaded(): Promise<void> {
+    if (this.disposed) return;
+    const needed = new Map<string, string>();
+    for (const s of this.botSettings.slots || []) {
+      if (s.customFileHash && !this.hashTemplateCache.has(s.customFileHash)) {
+        needed.set(s.customFileHash, s.customFileName || 'car.glb');
+      }
+    }
+    for (const sc of this.savedCars) {
+      if (sc.customFileHash && !this.hashTemplateCache.has(sc.customFileHash)) {
+        needed.set(sc.customFileHash, sc.customFileName || 'car.glb');
+      }
+    }
+    if (needed.size === 0) return;
+
+    const loads: Promise<boolean>[] = [];
+    for (const [hash, fileName] of needed.entries()) {
+      if (this.loadingTemplateHashes.has(hash)) continue;
+      this.loadingTemplateHashes.add(hash);
+      loads.push(
+        getDeduplicatedFile(hash)
+          .then((buf) => (buf ? parseCustomGlb(buf, fileName) : null))
+          .then((tpl) => {
+            if (tpl && !this.disposed) {
+              this.hashTemplateCache.set(hash, tpl);
+              return true;
+            }
+            return false;
+          })
+          .catch(() => false)
+          .finally(() => {
+            this.loadingTemplateHashes.delete(hash);
+          })
+      );
+    }
+    if (loads.length === 0) return;
+    const results = await Promise.all(loads);
+    if (!this.disposed && results.some(Boolean)) {
+      this.applyCustomModelToActiveCars();
+    }
+  }
+
   private applyCustomModelToActiveCars(): void {
     const heroColors = this.getTeamColors(this.loadout.previewTeam);
     this.lastCarScanReport = applyCustomGlbToRig(
@@ -763,6 +866,7 @@ export class RocketLeagueEngine {
         meshOverrides: this.customGlbMeshOverrides,
       }
     );
+    let botFallbackIdx = 0;
     for (const c of this.cars) {
       const colors = this.getTeamColors(c.team);
       if (c.isPlayer) {
@@ -771,11 +875,15 @@ export class RocketLeagueEngine {
           mode: this.customGlbColorMode,
           meshOverrides: this.customGlbMeshOverrides,
         });
-      } else if (this.customBotTemplate) {
-        applyCustomGlbToRig(c.rig, this.customBotTemplate, this.customBotYawDeg, {
+      } else if (!c.id.startsWith('remote_')) {
+        const slotId = c.slotId || c.id.replace('_bot_', '_');
+        const idx = c.botIdx ?? botFallbackIdx++;
+        const resolved = this.resolveBotVisual(slotId, c.team, idx);
+        c.name = resolved.name;
+        applyCustomGlbToRig(c.rig, resolved.customTpl, resolved.customYaw, {
           ...colors,
-          mode: this.customBotColorMode,
-          meshOverrides: this.customBotMeshOverrides,
+          mode: resolved.customMode,
+          meshOverrides: resolved.customOverrides,
         });
       }
     }
@@ -803,28 +911,37 @@ export class RocketLeagueEngine {
 
   public setSavedCars(cars: SavedCarDesign[]): void {
     this.savedCars = [...cars];
-    for (const sc of cars) {
-      if (sc.customFileHash && !this.hashTemplateCache.has(sc.customFileHash)) {
-        getDeduplicatedFile(sc.customFileHash)
-          .then((buf) => (buf ? parseCustomGlb(buf, sc.customFileName || 'car.glb') : null))
-          .then((tpl) => {
-            if (tpl && sc.customFileHash) this.hashTemplateCache.set(sc.customFileHash, tpl);
-          })
-          .catch(() => {});
-      }
-    }
+    void this.ensureBotTemplatesLoaded();
   }
 
   public preloadStored3DFiles(files: { hash: string; fileName: string }[]): void {
+    const loads: Promise<boolean>[] = [];
     for (const f of files) {
-      if (f.hash && !this.hashTemplateCache.has(f.hash)) {
-        getDeduplicatedFile(f.hash)
-          .then((buf) => (buf ? parseCustomGlb(buf, f.fileName || 'car.glb') : null))
-          .then((tpl) => {
-            if (tpl) this.hashTemplateCache.set(f.hash, tpl);
-          })
-          .catch(() => {});
+      if (f.hash && !this.hashTemplateCache.has(f.hash) && !this.loadingTemplateHashes.has(f.hash)) {
+        this.loadingTemplateHashes.add(f.hash);
+        loads.push(
+          getDeduplicatedFile(f.hash)
+            .then((buf) => (buf ? parseCustomGlb(buf, f.fileName || 'car.glb') : null))
+            .then((tpl) => {
+              if (tpl && !this.disposed) {
+                this.hashTemplateCache.set(f.hash, tpl);
+                return true;
+              }
+              return false;
+            })
+            .catch(() => false)
+            .finally(() => {
+              this.loadingTemplateHashes.delete(f.hash);
+            })
+        );
       }
+    }
+    if (loads.length > 0) {
+      void Promise.all(loads).then((res) => {
+        if (!this.disposed && res.some(Boolean)) {
+          this.applyCustomModelToActiveCars();
+        }
+      });
     }
   }
 
@@ -836,6 +953,7 @@ export class RocketLeagueEngine {
     try {
       const tpl = await parseCustomGlb(buffer, fileName);
       this.hashTemplateCache.set(hash, tpl);
+      this.applyCustomModelToActiveCars();
       this.sound.playUiClick();
       return true;
     } catch {
@@ -995,16 +1113,9 @@ export class RocketLeagueEngine {
       names: settings.names.length > 0 ? [...settings.names] : [...BOT_NAMES],
       slots: settings.slots ? settings.slots.map((s) => ({ ...s })) : undefined,
     };
-    // Immediately rename active bots if inside a match
-    const names = this.botSettings.names;
-    let botIdx = 0;
-    for (const c of this.cars) {
-      if (!c.isPlayer) {
-        const slotCfg = this.botSettings.slots?.find((s) => s.slotId === c.id);
-        c.name = slotCfg?.name || names[botIdx % names.length] || BOT_NAMES[botIdx % BOT_NAMES.length];
-        botIdx++;
-      }
-    }
+    // Immediately update names and custom 3D models on active bots inside a match
+    this.applyCustomModelToActiveCars();
+    void this.ensureBotTemplatesLoaded();
   }
 
   public async setCustomGlbModel(
@@ -1509,83 +1620,36 @@ export class RocketLeagueEngine {
 
     if (config.kind === 'match') {
       if (!config.noBots) {
-        const botNames = this.botSettings.names.length > 0 ? this.botSettings.names : BOT_NAMES;
-        const slots = this.botSettings.slots || [];
-        const pickBotBody = (idx: number): CarLoadout['body'] => {
-          if (this.botSettings.bodyMode !== 'mixed') return this.botSettings.bodyMode;
-          return idx === 0 ? 'octane' : idx === 1 ? 'dominus' : 'fennec';
-        };
-
-        const resolveBot = (slotId: string, team: TeamColor, idx: number) => {
-          const slotCfg = slots.find((s) => s.slotId === slotId);
-          const savedDesign = slotCfg?.savedCarId
-            ? this.savedCars.find((sc) => sc.id === slotCfg.savedCarId)
-            : undefined;
-          const baseLoadout: CarLoadout = savedDesign
-            ? { ...savedDesign.loadout }
-            : {
-                ...this.loadout,
-                body: slotCfg?.body || pickBotBody(idx),
-                topper: 'none',
-                decal: team === 'blue' ? 'stripes' : idx % 2 === 0 ? 'flames' : 'tech',
-              };
-
-          let customTpl: THREE.Group | null = null;
-          let customYaw = 0;
-          let customMode: CustomColorMode = this.customBotColorMode;
-          let customOverrides = this.customBotMeshOverrides;
-
-          if (slotCfg?.customFileHash && this.hashTemplateCache.has(slotCfg.customFileHash)) {
-            // 1. Directly selected 3D file for this specific bot
-            customTpl = this.hashTemplateCache.get(slotCfg.customFileHash) || null;
-            customYaw = slotCfg.customYawDeg ?? 0;
-          } else if (savedDesign) {
-            // 2. Saved Garage Car design (with its own 3D file if attached)
-            customTpl =
-              savedDesign.customFileHash && this.hashTemplateCache.has(savedDesign.customFileHash)
-                ? this.hashTemplateCache.get(savedDesign.customFileHash) || null
-                : null;
-            customYaw = savedDesign.yawOffsetDeg;
-            customMode = savedDesign.colorMode;
-            customOverrides = savedDesign.meshOverrides || {};
-          } else if (slotCfg?.useSharedCustomBot && this.customBotTemplate) {
-            // 3. Shared default custom bot 3D file
-            customTpl = this.customBotTemplate;
-            customYaw = this.customBotYawDeg;
-          }
-
-          const name =
-            slotCfg?.name ||
-            botNames[(team === 'blue' ? idx : idx + 3) % botNames.length] ||
-            BOT_NAMES[idx % BOT_NAMES.length];
-
-          return { baseLoadout, name, customTpl, customYaw, customMode, customOverrides };
-        };
-
         // Teammate bots
         for (let i = 1; i < config.teamSize; i++) {
-          const b = resolveBot(`blue_${i}`, 'blue', i);
-          this.cars.push(
-            this.createCarEntity(`blue_bot_${i}`, b.name, false, 'blue', b.baseLoadout, {
-              template: b.customTpl,
-              yaw: b.customYaw,
-              mode: b.customMode,
-              overrides: b.customOverrides,
-            })
-          );
+          const slotId = `blue_${i}`;
+          const b = this.resolveBotVisual(slotId, 'blue', i);
+          const ent = this.createCarEntity(`blue_bot_${i}`, b.name, false, 'blue', b.baseLoadout, {
+            template: b.customTpl,
+            yaw: b.customYaw,
+            mode: b.customMode,
+            overrides: b.customOverrides,
+          });
+          ent.slotId = slotId;
+          ent.botIdx = i;
+          this.cars.push(ent);
         }
         // Opponent Orange bots
         for (let i = 0; i < config.teamSize; i++) {
-          const o = resolveBot(`orange_${i}`, 'orange', i);
-          this.cars.push(
-            this.createCarEntity(`orange_bot_${i}`, o.name, false, 'orange', o.baseLoadout, {
-              template: o.customTpl,
-              yaw: o.customYaw,
-              mode: o.customMode,
-              overrides: o.customOverrides,
-            })
-          );
+          const slotId = `orange_${i}`;
+          const o = this.resolveBotVisual(slotId, 'orange', i);
+          const ent = this.createCarEntity(`orange_bot_${i}`, o.name, false, 'orange', o.baseLoadout, {
+            template: o.customTpl,
+            yaw: o.customYaw,
+            mode: o.customMode,
+            overrides: o.customOverrides,
+          });
+          ent.slotId = slotId;
+          ent.botIdx = i;
+          this.cars.push(ent);
         }
+        // Ensure any bot custom 3D file hashes not yet cached get loaded and applied immediately
+        void this.ensureBotTemplatesLoaded();
       }
       this.resetKickoff(false);
     } else if (config.kind === 'freeplay') {
@@ -1929,16 +1993,16 @@ export class RocketLeagueEngine {
     }
 
     const blueSlots = [
-      { x: 0, z: 32, yaw: 0 },
-      { x: -12, z: 24, yaw: -0.35 },
-      { x: 12, z: 24, yaw: 0.35 },
-      { x: 0, z: 40, yaw: 0 },
+      { x: 0, z: 42, yaw: 0 },
+      { x: -14, z: 31, yaw: -0.35 },
+      { x: 14, z: 31, yaw: 0.35 },
+      { x: 0, z: 50, yaw: 0 },
     ];
     const orangeSlots = [
-      { x: 0, z: -32, yaw: Math.PI },
-      { x: 12, z: -24, yaw: Math.PI - 0.35 },
-      { x: -12, z: -24, yaw: Math.PI + 0.35 },
-      { x: 0, z: -40, yaw: Math.PI },
+      { x: 0, z: -42, yaw: Math.PI },
+      { x: 14, z: -31, yaw: Math.PI - 0.35 },
+      { x: -14, z: -31, yaw: Math.PI + 0.35 },
+      { x: 0, z: -50, yaw: Math.PI },
     ];
 
     let bi = 0;
@@ -2530,6 +2594,23 @@ export class RocketLeagueEngine {
         if (Math.abs(this.ballVel.x) > 4) this.sound.playBallHit(0.35);
       }
 
+      // 45-degree chamfered corner walls (matches octagonal arena geometry)
+      const ballCornerLimit = FIELD.HALF_W + FIELD.HALF_L - FIELD.CORNER_CUT - ballR * Math.SQRT2;
+      const ballCornerSum = Math.abs(this.ballPos.x) + Math.abs(this.ballPos.z);
+      if (ballCornerSum > ballCornerLimit) {
+        const nx = -Math.sign(this.ballPos.x || 1) * Math.SQRT1_2;
+        const nz = -Math.sign(this.ballPos.z || 1) * Math.SQRT1_2;
+        const pen = (ballCornerSum - ballCornerLimit) * Math.SQRT1_2;
+        this.ballPos.x += nx * pen;
+        this.ballPos.z += nz * pen;
+        const vn = this.ballVel.x * nx + this.ballVel.z * nz;
+        if (vn < 0) {
+          this.ballVel.x -= (1 + bounce) * vn * nx;
+          this.ballVel.z -= (1 + bounce) * vn * nz;
+          if (Math.abs(vn) > 4) this.sound.playBallHit(0.35);
+        }
+      }
+
       // End walls + goal detection
       const inGoalX = Math.abs(this.ballPos.x) < FIELD.GOAL_HALF_W - (isPuck ? 0.6 : ballR * 0.35);
       const inGoalY = this.ballPos.y < (isHoops ? FIELD.GOAL_HEIGHT + 2.5 : FIELD.GOAL_HEIGHT - ballR * 0.2);
@@ -2854,6 +2935,21 @@ export class RocketLeagueEngine {
         if (Math.abs(car.pos.z) > limitZ) {
           car.pos.z = Math.sign(car.pos.z) * limitZ;
           car.vel.z *= -0.35;
+        }
+      }
+      // 45-degree chamfered corner clamping for cars
+      const carCornerLimit = FIELD.HALF_W + FIELD.HALF_L - FIELD.CORNER_CUT - pad * Math.SQRT2;
+      const carCornerSum = Math.abs(car.pos.x) + Math.abs(car.pos.z);
+      if (carCornerSum > carCornerLimit) {
+        const nx = -Math.sign(car.pos.x || 1) * Math.SQRT1_2;
+        const nz = -Math.sign(car.pos.z || 1) * Math.SQRT1_2;
+        const pen = (carCornerSum - carCornerLimit) * Math.SQRT1_2;
+        car.pos.x += nx * pen;
+        car.pos.z += nz * pen;
+        const vn = car.vel.x * nx + car.vel.z * nz;
+        if (vn < 0) {
+          car.vel.x -= 1.35 * vn * nx;
+          car.vel.z -= 1.35 * vn * nz;
         }
       }
     }

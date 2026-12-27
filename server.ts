@@ -20,14 +20,16 @@ import type {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Field dimensions matching src/data/presets.ts FIELD
-const FIELD_HALF_W = 30;
-const FIELD_HALF_L = 46;
-const FIELD_HEIGHT = 20;
-const GOAL_HALF_W = 8.5;
-const GOAL_HEIGHT = 6.2;
-const GOAL_DEPTH = 6.5;
-const BALL_RADIUS = 1.75;
+// Field dimensions matching src/data/presets.ts FIELD (96 x 120 octagonal arena)
+const FIELD_HALF_W = 48;
+const FIELD_HALF_L = 60;
+const FIELD_CORNER_CUT = 14;
+const FIELD_HEIGHT = 24;
+const GOAL_HALF_W = 11;
+const GOAL_HEIGHT = 6.8;
+const GOAL_DEPTH = 9.5;
+const BALL_RADIUS = 1.85;
+const INV_SQRT2 = Math.SQRT1_2;
 const MATCH_DURATION_SEC = 180;
 const MAX_ROOM_PLAYERS = 8;
 const TICK_RATE_MS = 33; // ~30 Hz physics tick
@@ -158,10 +160,10 @@ function assignKickoffPositions(room: RoomState): void {
   const placeTeam = (list: ConnectedPlayer[], team: 'blue' | 'orange') => {
     const dir = team === 'blue' ? 1 : -1;
     const spots = [
-      { x: 0, z: 26 * dir },
-      { x: -10, z: 20 * dir },
-      { x: 10, z: 20 * dir },
       { x: 0, z: 36 * dir },
+      { x: -14, z: 28 * dir },
+      { x: 14, z: 28 * dir },
+      { x: 0, z: 48 * dir },
     ];
     list.forEach((p, idx) => {
       const sp = spots[idx % spots.length];
@@ -419,6 +421,22 @@ function stepBallPhysics(room: RoomState, dt: number, checkGoals: boolean): void
   if (Math.abs(b.x) > FIELD_HALF_W - BALL_RADIUS) {
     b.x = Math.sign(b.x) * (FIELD_HALF_W - BALL_RADIUS);
     b.vx = -b.vx * 0.8;
+  }
+
+  // 45-degree chamfered corner walls
+  const maxCornerSum = FIELD_HALF_W + FIELD_HALF_L - FIELD_CORNER_CUT - BALL_RADIUS * Math.SQRT2;
+  const cornerSum = Math.abs(b.x) + Math.abs(b.z);
+  if (cornerSum > maxCornerSum) {
+    const nx = -Math.sign(b.x || 1) * INV_SQRT2;
+    const nz = -Math.sign(b.z || 1) * INV_SQRT2;
+    const pen = (cornerSum - maxCornerSum) * INV_SQRT2;
+    b.x += nx * pen;
+    b.z += nz * pen;
+    const vn = b.vx * nx + b.vz * nz;
+    if (vn < 0) {
+      b.vx -= 1.8 * vn * nx;
+      b.vz -= 1.8 * vn * nz;
+    }
   }
 
   // Goal & back walls

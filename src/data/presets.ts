@@ -340,15 +340,16 @@ export function getRankInfo(mmr: number): { name: string; color: string; tier: n
   return { name: 'Grand Champion', color: '#fb7185', tier: 7 };
 }
 
-// Field dimensions (half sizes) matching our 3D arena builder
+// Field dimensions (half sizes) matching the spacious octagonal Rocket League Standard arena (96 x 120, exact 1:1.25 ratio)
 export const FIELD = {
-  HALF_W: 30, // Total width 60
-  HALF_L: 46, // Total length 92
-  HEIGHT: 20,
-  GOAL_HALF_W: 8.5,
-  GOAL_HEIGHT: 6.2,
-  GOAL_DEPTH: 6.5,
-  BALL_RADIUS: 1.75,
+  HALF_W: 48, // Total width 96
+  HALF_L: 60, // Total length 120
+  CORNER_CUT: 14, // 45-degree chamfered corner cut along both X and Z
+  HEIGHT: 24,
+  GOAL_HALF_W: 11,
+  GOAL_HEIGHT: 6.8,
+  GOAL_DEPTH: 9.5,
+  BALL_RADIUS: 1.85,
   CAR_HALF_W: 1.1,
   CAR_HALF_L: 1.95,
   CAR_HEIGHT: 1.15,

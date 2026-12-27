@@ -3,125 +3,313 @@ import { ArenaId, DecalId } from '../types';
 import { ARENAS } from '../data/presets';
 
 export function createPitchTexture(arenaId: ArenaId, maxAniso: number): THREE.CanvasTexture {
-  const arena = ARENAS.find((a) => a.id === arenaId) || ARENAS[0];
   const w = 1024;
-  const h = 1536;
+  const h = 1280; // Exact 1:1.25 aspect matching 96 x 120 octagonal arena
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
 
-  // Mowed stripes base
   const isWinter = arenaId === 'winter';
-  const stripes = 16;
-  const stripeH = h / stripes;
-  for (let i = 0; i < stripes; i++) {
-    ctx.fillStyle = i % 2 === 0 ? arena.grassA : arena.grassB;
-    ctx.fillRect(0, i * stripeH, w, stripeH);
+  const isWasteland = arenaId === 'wasteland';
+
+  // Helper to paint diagonal hazard stripes inside any rectangle
+  const drawDiagonalStripes = (
+    rx: number,
+    ry: number,
+    rw: number,
+    rh: number,
+    color: string,
+    stripeW: number,
+    gapW: number,
+    flip = false
+  ) => {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(rx, ry, rw, rh);
+    ctx.clip();
+    ctx.fillStyle = color;
+    const step = stripeW + gapW;
+    const span = rw + rh;
+    for (let d = -rh; d < span; d += step) {
+      ctx.beginPath();
+      if (!flip) {
+        ctx.moveTo(rx + d, ry);
+        ctx.lineTo(rx + d + stripeW, ry);
+        ctx.lineTo(rx + d + stripeW - rh, ry + rh);
+        ctx.lineTo(rx + d - rh, ry + rh);
+      } else {
+        ctx.moveTo(rx + d, ry);
+        ctx.lineTo(rx + d + stripeW, ry);
+        ctx.lineTo(rx + d + stripeW + rh, ry + rh);
+        ctx.lineTo(rx + d + rh, ry + rh);
+      }
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  };
+
+  // === 1. CRISP CHECKERED OLIVE-GREEN MOWED TURF GRID (matching reference photo) ===
+  const cols = 10;
+  const rows = 12;
+  const cellW = w / cols;
+  const cellH = h / rows;
+
+  const baseA = isWinter ? '#dce9fa' : isWasteland ? '#876d3f' : '#557235';
+  const baseB = isWinter ? '#c8daf5' : isWasteland ? '#735b33' : '#3f5726';
+  const baseC = isWinter ? '#d2e2f7' : isWasteland ? '#7d6439' : '#4a652d';
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const parity = (r % 2) + (c % 2);
+      ctx.fillStyle = parity === 0 ? baseA : parity === 2 ? baseB : baseC;
+      ctx.fillRect(c * cellW, r * cellH, Math.ceil(cellW), Math.ceil(cellH));
+    }
   }
 
-  if (isWinter) {
-    // Frosty icy blue left shadow wash + crisp bright white snow patch across center
-    const frostGrad = ctx.createRadialGradient(w * 0.56, h * 0.52, 40, w * 0.45, h * 0.5, w * 0.72);
-    frostGrad.addColorStop(0, 'rgba(248, 252, 255, 0.92)');
-    frostGrad.addColorStop(0.5, 'rgba(216, 232, 250, 0.72)');
-    frostGrad.addColorStop(1, 'rgba(34, 78, 178, 0.55)');
-    ctx.fillStyle = frostGrad;
-    ctx.fillRect(0, 0, w, h);
+  // Alternating lengthwise lanes for crisp depth matching the photo
+  for (let c = 0; c < cols; c++) {
+    ctx.fillStyle = c % 2 === 0 ? 'rgba(255,255,235,0.045)' : 'rgba(0,0,0,0.055)';
+    ctx.fillRect(c * cellW, 0, cellW, h);
+  }
 
-    // Dense frosted grass blades texture
-    for (let i = 0; i < 12000; i++) {
-      const x = Math.random() * w;
-      const y = Math.random() * h;
-      ctx.fillStyle = Math.random() < 0.65 ? 'rgba(255,255,255,0.42)' : 'rgba(62,110,205,0.22)';
-      ctx.fillRect(x, y, 2, 5);
+  // Subtle perimeter shading so painted shapes stay bright and crisp
+  const edgeGrad = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.34, w * 0.5, h * 0.5, h * 0.66);
+  edgeGrad.addColorStop(0, 'rgba(255,255,245,0.04)');
+  edgeGrad.addColorStop(0.76, 'rgba(0,0,0,0)');
+  edgeGrad.addColorStop(1, 'rgba(10,16,8,0.20)');
+  ctx.fillStyle = edgeGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Fine organic turf grain
+  if (isWinter) {
+    for (let i = 0; i < 10000; i++) {
+      ctx.fillStyle = Math.random() < 0.65 ? 'rgba(255,255,255,0.34)' : 'rgba(62,110,205,0.16)';
+      ctx.fillRect(Math.random() * w, Math.random() * h, 2, 5);
     }
   } else {
-    // Subtle grain noise for realistic turf
-    ctx.fillStyle = 'rgba(255,255,255,0.03)';
-    for (let i = 0; i < 6500; i++) {
-      const x = Math.random() * w;
-      const y = Math.random() * h;
-      ctx.fillRect(x, y, 2, 4);
-    }
-    ctx.fillStyle = 'rgba(0,0,0,0.04)';
-    for (let i = 0; i < 6500; i++) {
-      const x = Math.random() * w;
-      const y = Math.random() * h;
-      ctx.fillRect(x, y, 2, 3);
+    for (let i = 0; i < 7500; i++) {
+      const gx = Math.random() * w;
+      const gy = Math.random() * h;
+      ctx.fillStyle = Math.random() < 0.5 ? 'rgba(255,255,220,0.03)' : 'rgba(15,20,8,0.04)';
+      ctx.fillRect(gx, gy, 2, 4);
     }
   }
 
-  // Subtle endzone team tint washes
-  const northGrad = ctx.createLinearGradient(0, 0, 0, h * 0.24);
-  northGrad.addColorStop(0, 'rgba(255, 118, 0, 0.34)');
-  northGrad.addColorStop(1, 'rgba(255, 118, 0, 0)');
-  ctx.fillStyle = northGrad;
-  ctx.fillRect(0, 0, w, h * 0.24);
+  // === 2. VIVID PAINTED TEAM ZONES (Orange top/-Z, Sky-Blue bottom/+Z) ===
+  const orangeMain = isWinter ? 'rgba(249, 115, 22, 0.52)' : 'rgba(245, 130, 22, 0.58)';
+  const orangeStripe = 'rgba(255, 138, 18, 0.86)';
+  const orangeLine = 'rgba(255, 200, 108, 0.92)';
 
-  const southGrad = ctx.createLinearGradient(0, h, 0, h * 0.76);
-  southGrad.addColorStop(0, 'rgba(0, 148, 255, 0.34)');
-  southGrad.addColorStop(1, 'rgba(0, 148, 255, 0)');
-  ctx.fillStyle = southGrad;
-  ctx.fillRect(0, h * 0.76, w, h * 0.24);
+  const blueMain = isWinter ? 'rgba(24, 136, 255, 0.52)' : 'rgba(28, 150, 255, 0.58)';
+  const blueStripe = 'rgba(38, 162, 255, 0.86)';
+  const blueLine = 'rgba(148, 214, 255, 0.92)';
 
-  // Subtle hex tech grid pattern in center circle area
-  ctx.save();
-  ctx.strokeStyle = 'rgba(255,255,255,0.05)';
-  ctx.lineWidth = 2;
-  for (let x = 32; x < w; x += 64) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, h);
-    ctx.stroke();
+  // Penalty boxes (wide vivid painted rectangles matching the photo)
+  const penW = w * 0.62;
+  const penX = (w - penW) * 0.5;
+  const penH = h * 0.168;
+  const penTopY = h * 0.032;
+  const penBotY = h - penTopY - penH;
+
+  // Orange penalty box (-Z)
+  ctx.fillStyle = orangeMain;
+  ctx.fillRect(penX, penTopY, penW, penH);
+  ctx.strokeStyle = orangeLine;
+  ctx.lineWidth = 8;
+  ctx.strokeRect(penX, penTopY, penW, penH);
+
+  // Blue penalty box (+Z)
+  ctx.fillStyle = blueMain;
+  ctx.fillRect(penX, penBotY, penW, penH);
+  ctx.strokeStyle = blueLine;
+  ctx.lineWidth = 8;
+  ctx.strokeRect(penX, penBotY, penW, penH);
+
+  // Goal-mouth vivid diagonal hazard chevron aprons (right inside the goal lines)
+  const apronW = w * 0.36;
+  const apronX = (w - apronW) * 0.5;
+  const apronH = h * 0.078;
+  // Soft tinted backing so stripes stand out unmistakably
+  ctx.fillStyle = 'rgba(245, 130, 22, 0.22)';
+  ctx.fillRect(apronX, 0, apronW, apronH);
+  ctx.fillStyle = 'rgba(28, 150, 255, 0.22)';
+  ctx.fillRect(apronX, h - apronH, apronW, apronH);
+
+  drawDiagonalStripes(apronX, 0, apronW * 0.5, apronH, orangeStripe, 22, 16, false);
+  drawDiagonalStripes(w * 0.5, 0, apronW * 0.5, apronH, orangeStripe, 22, 16, true);
+  drawDiagonalStripes(apronX, h - apronH, apronW * 0.5, apronH, blueStripe, 22, 16, true);
+  drawDiagonalStripes(w * 0.5, h - apronH, apronW * 0.5, apronH, blueStripe, 22, 16, false);
+
+  // Crisp chevron outer borders
+  ctx.strokeStyle = orangeLine;
+  ctx.lineWidth = 5;
+  ctx.strokeRect(apronX, 0, apronW, apronH);
+  ctx.strokeStyle = blueLine;
+  ctx.strokeRect(apronX, h - apronH, apronW, apronH);
+
+  // === 3. FOUR BOLD LENGTHWISE DIAGONAL-STRIPED BOOST LANES ===
+  const laneW = w * 0.084;
+  const laneLeftX = w * 0.205;
+  const laneRightX = w - laneLeftX - laneW;
+  const laneTopY = penTopY + penH + h * 0.016;
+  const laneLen = h * 0.268;
+  const laneBotY = h - laneTopY - laneLen;
+
+  // Orange upper lanes (-Z)
+  ctx.fillStyle = 'rgba(245, 130, 22, 0.16)';
+  ctx.fillRect(laneLeftX, laneTopY, laneW, laneLen);
+  ctx.fillRect(laneRightX, laneTopY, laneW, laneLen);
+  drawDiagonalStripes(laneLeftX, laneTopY, laneW, laneLen, orangeStripe, 20, 18, false);
+  drawDiagonalStripes(laneRightX, laneTopY, laneW, laneLen, orangeStripe, 20, 18, true);
+  ctx.strokeStyle = orangeLine;
+  ctx.lineWidth = 4;
+  ctx.strokeRect(laneLeftX, laneTopY, laneW, laneLen);
+  ctx.strokeRect(laneRightX, laneTopY, laneW, laneLen);
+
+  // Blue lower lanes (+Z)
+  ctx.fillStyle = 'rgba(28, 150, 255, 0.16)';
+  ctx.fillRect(laneLeftX, laneBotY, laneW, laneLen);
+  ctx.fillRect(laneRightX, laneBotY, laneW, laneLen);
+  drawDiagonalStripes(laneLeftX, laneBotY, laneW, laneLen, blueStripe, 20, 18, true);
+  drawDiagonalStripes(laneRightX, laneBotY, laneW, laneLen, blueStripe, 20, 18, false);
+  ctx.strokeStyle = blueLine;
+  ctx.lineWidth = 4;
+  ctx.strokeRect(laneLeftX, laneBotY, laneW, laneLen);
+  ctx.strokeRect(laneRightX, laneBotY, laneW, laneLen);
+
+  // Vivid sidewall hazard border bands (Orange half / Blue half)
+  const swW = 36;
+  const swStartY = h * 0.25;
+  const swHalfLen = h * 0.22;
+  drawDiagonalStripes(18, swStartY, swW, swHalfLen, orangeStripe, 16, 14, false);
+  drawDiagonalStripes(w - 18 - swW, swStartY, swW, swHalfLen, orangeStripe, 16, 14, true);
+  drawDiagonalStripes(18, h - swStartY - swHalfLen, swW, swHalfLen, blueStripe, 16, 14, true);
+  drawDiagonalStripes(w - 18 - swW, h - swStartY - swHalfLen, swW, swHalfLen, blueStripe, 16, 14, false);
+
+  // Extremely faint turf scuff texture (keeps painted colors bright & razor-sharp!)
+  if (!isWinter) {
+    let seed = 1337;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const scuffZones = [
+      { cx: w * 0.5, cy: h * 0.12, rx: 160, ry: 70, n: 10 },
+      { cx: w * 0.5, cy: h * 0.88, rx: 160, ry: 70, n: 10 },
+      { cx: w * 0.5, cy: h * 0.5, rx: 95, ry: 95, n: 8 },
+    ];
+    for (const z of scuffZones) {
+      for (let i = 0; i < z.n; i++) {
+        const px = z.cx + (rand() - 0.5) * 2 * z.rx;
+        const py = z.cy + (rand() - 0.5) * 2 * z.ry;
+        const radX = 12 + rand() * 24;
+        const radY = 8 + rand() * 18;
+        ctx.fillStyle = `rgba(90, 68, 40, ${0.04 + rand() * 0.04})`;
+        ctx.beginPath();
+        ctx.ellipse(px, py, radX, radY, rand() * Math.PI, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
   }
-  ctx.restore();
 
-  // Crisp field lines
-  ctx.strokeStyle = 'rgba(245, 250, 255, 0.85)';
-  ctx.lineWidth = 10;
-  ctx.strokeRect(24, 24, w - 48, h - 48);
+  // === 4. CRISP ROUNDED OCTAGONAL PERIMETER LINE & CENTER CREST ===
+  const cutX = w * (14 / 96); // matches FIELD.CORNER_CUT / (2 * HALF_W)
+  const cutY = h * (14 / 120); // matches FIELD.CORNER_CUT / (2 * HALF_L)
+  const pad = 16;
+  const rC = 28; // smooth corner rounding along octagon vertices
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.90)';
+  ctx.lineWidth = 8;
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cutX + rC, pad);
+  ctx.lineTo(w - cutX - rC, pad);
+  ctx.quadraticCurveTo(w - cutX, pad, w - cutX + rC * 0.7, pad + rC * 0.7);
+  ctx.lineTo(w - pad - rC * 0.7, cutY - rC * 0.7);
+  ctx.quadraticCurveTo(w - pad, cutY, w - pad, cutY + rC);
+  ctx.lineTo(w - pad, h - cutY - rC);
+  ctx.quadraticCurveTo(w - pad, h - cutY, w - pad - rC * 0.7, h - cutY + rC * 0.7);
+  ctx.lineTo(w - cutX + rC * 0.7, h - pad - rC * 0.7);
+  ctx.quadraticCurveTo(w - cutX, h - pad, w - cutX - rC, h - pad);
+  ctx.lineTo(cutX + rC, h - pad);
+  ctx.quadraticCurveTo(cutX, h - pad, cutX - rC * 0.7, h - pad - rC * 0.7);
+  ctx.lineTo(pad + rC * 0.7, h - cutY + rC * 0.7);
+  ctx.quadraticCurveTo(pad, h - cutY, pad, h - cutY - rC);
+  ctx.lineTo(pad, cutY + rC);
+  ctx.quadraticCurveTo(pad, cutY, pad + rC * 0.7, cutY - rC * 0.7);
+  ctx.lineTo(cutX - rC * 0.7, pad + rC * 0.7);
+  ctx.quadraticCurveTo(cutX, pad, cutX + rC, pad);
+  ctx.closePath();
+  ctx.stroke();
 
   // Midfield line
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+  ctx.lineWidth = 7;
   ctx.beginPath();
-  ctx.moveTo(24, h / 2);
-  ctx.lineTo(w - 24, h / 2);
+  ctx.moveTo(pad, h * 0.5);
+  ctx.lineTo(w - pad, h * 0.5);
   ctx.stroke();
 
-  // Center circle & RL geometric crest ring
+  // Large outer center circle
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+  ctx.lineWidth = 7;
   ctx.beginPath();
-  ctx.arc(w / 2, h / 2, 148, 0, Math.PI * 2);
+  ctx.arc(w * 0.5, h * 0.5, 168, 0, Math.PI * 2);
   ctx.stroke();
 
-  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  // Iconic bold split Orange / Blue inner center ring crest
+  ctx.lineWidth = 34;
+  ctx.strokeStyle = orangeStripe;
+  ctx.beginPath();
+  ctx.arc(w * 0.5, h * 0.5, 76, Math.PI, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = blueStripe;
+  ctx.beginPath();
+  ctx.arc(w * 0.5, h * 0.5, 76, 0, Math.PI);
+  ctx.stroke();
+
+  // Crisp inner center ring & split crest dot
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.90)';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.arc(w * 0.5, h * 0.5, 59, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.80)';
   ctx.lineWidth = 4;
   ctx.beginPath();
-  ctx.arc(w / 2, h / 2, 118, 0, Math.PI * 2);
+  ctx.arc(w * 0.5, h * 0.5, 93, 0, Math.PI * 2);
   ctx.stroke();
 
-  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  ctx.fillStyle = orangeStripe;
   ctx.beginPath();
-  ctx.arc(w / 2, h / 2, 18, 0, Math.PI * 2);
+  ctx.arc(w * 0.5, h * 0.5, 28, Math.PI, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = blueStripe;
+  ctx.beginPath();
+  ctx.arc(w * 0.5, h * 0.5, 28, 0, Math.PI);
   ctx.fill();
 
-  // Goal boxes (Orange top/-Z, Blue bottom/+Z)
-  ctx.strokeStyle = 'rgba(255, 200, 140, 0.9)';
-  ctx.lineWidth = 8;
-  ctx.strokeRect(w / 2 - 220, 24, 440, 180);
-  ctx.strokeRect(w / 2 - 120, 24, 240, 82);
-
-  ctx.strokeStyle = 'rgba(155, 222, 255, 0.9)';
-  ctx.strokeRect(w / 2 - 220, h - 204, 440, 180);
-  ctx.strokeRect(w / 2 - 120, h - 106, 240, 82);
-
-  // Painted subtle team logos inside penalty arcs
-  ctx.strokeStyle = 'rgba(255,255,255,0.5)';
-  ctx.lineWidth = 6;
+  ctx.fillStyle = '#ffffff';
   ctx.beginPath();
-  ctx.arc(w / 2, 204, 80, 0, Math.PI);
-  ctx.stroke();
+  ctx.arc(w * 0.5, h * 0.5, 16, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crisp penalty box tick marks
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+  ctx.lineWidth = 5;
   ctx.beginPath();
-  ctx.arc(w / 2, h - 204, 80, Math.PI, Math.PI * 2);
+  ctx.moveTo(w * 0.5 - 125, penTopY + penH);
+  ctx.lineTo(w * 0.5 - 125, penTopY + penH + 24);
+  ctx.moveTo(w * 0.5 + 125, penTopY + penH);
+  ctx.lineTo(w * 0.5 + 125, penTopY + penH + 24);
+  ctx.moveTo(w * 0.5 - 125, penBotY);
+  ctx.lineTo(w * 0.5 - 125, penBotY - 24);
+  ctx.moveTo(w * 0.5 + 125, penBotY);
+  ctx.lineTo(w * 0.5 + 125, penBotY - 24);
   ctx.stroke();
 
   const tex = new THREE.CanvasTexture(canvas);

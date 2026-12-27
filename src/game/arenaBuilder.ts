@@ -63,16 +63,60 @@ export function buildArena(arenaId: ArenaId, maxAniso: number, isSoftwareGl: boo
   outerGround.position.y = -0.35;
   group.add(outerGround);
 
-  // === MAIN PITCH ===
+  // === MAIN PITCH (True Octagonal Chamfered Shape matching reference blueprint) ===
   const pitchTex = createPitchTexture(arenaId, maxAniso);
   texs.push(pitchTex);
+
+  const HW = FIELD.HALF_W;
+  const HL = FIELD.HALF_L;
+  const CC = FIELD.CORNER_CUT;
+  const roundR = 3.6;
+
+  // Helper to build a smooth rounded octagonal path/shape (matching the curved white stadium in IMG_1303)
+  const traceRoundedOctagon = (target: THREE.Shape | THREE.Path, hw: number, hl: number, cc: number, r: number) => {
+    const d = r * 0.7071;
+    target.moveTo(-hw + cc + r, -hl);
+    target.lineTo(hw - cc - r, -hl);
+    target.quadraticCurveTo(hw - cc, -hl, hw - cc + d, -hl + d);
+    target.lineTo(hw - d, -hl + cc - d);
+    target.quadraticCurveTo(hw, -hl + cc, hw, -hl + cc + r);
+    target.lineTo(hw, hl - cc - r);
+    target.quadraticCurveTo(hw, hl - cc, hw - d, hl - cc + d);
+    target.lineTo(hw - cc + d, hl - d);
+    target.quadraticCurveTo(hw - cc, hl, hw - cc - r, hl);
+    target.lineTo(-hw + cc + r, hl);
+    target.quadraticCurveTo(-hw + cc, hl, -hw + cc - d, hl - d);
+    target.lineTo(-hw + d, hl - cc + d);
+    target.quadraticCurveTo(-hw, hl - cc, -hw, hl - cc - r);
+    target.lineTo(-hw, -hl + cc + r);
+    target.quadraticCurveTo(-hw, -hl + cc, -hw + d, -hl + cc - d);
+    target.lineTo(-hw + cc - d, -hl + d);
+    target.quadraticCurveTo(-hw + cc, -hl, -hw + cc + r, -hl);
+    target.closePath();
+  };
+
+  // Build exact smooth rounded 8-sided shape in XY (rotated -PI/2 on X -> world XZ where shape Y maps to -Z)
+  const pitchShape = new THREE.Shape();
+  traceRoundedOctagon(pitchShape, HW + 0.4, HL + 0.4, CC, roundR);
+
+  const pitchGeo = trackGeo(new THREE.ShapeGeometry(pitchShape, 16));
+  // Normalize UVs cleanly across [-HW..+HW] x [-HL..+HL] so top of canvas (y=0) maps to -Z (Orange)
+  const pPos = pitchGeo.attributes.position as THREE.BufferAttribute;
+  const pUv = pitchGeo.attributes.uv as THREE.BufferAttribute;
+  for (let i = 0; i < pPos.count; i++) {
+    const px = pPos.getX(i);
+    const py = pPos.getY(i);
+    pUv.setXY(i, (px + HW) / (HW * 2), (py + HL) / (HL * 2));
+  }
+  pUv.needsUpdate = true;
+
   const pitch = new THREE.Mesh(
-    trackGeo(new THREE.PlaneGeometry(FIELD.HALF_W * 2, FIELD.HALF_L * 2)),
+    pitchGeo,
     trackMat(
       new THREE.MeshStandardMaterial({
         map: pitchTex,
-        roughness: 0.84,
-        metalness: 0.04,
+        roughness: 0.78,
+        metalness: 0.02,
       })
     )
   );
@@ -80,6 +124,28 @@ export function buildArena(arenaId: ArenaId, maxAniso: number, isSoftwareGl: boo
   pitch.position.y = 0;
   pitch.receiveShadow = true;
   group.add(pitch);
+
+  // Clean bright white/silver rounded outer structural frame (matches gleaming white rim in reference photo)
+  const outerRimMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#f1f5f9',
+      roughness: 0.28,
+      metalness: 0.32,
+    })
+  );
+  const rimWidth = 4.2;
+  const rimShape = new THREE.Shape();
+  traceRoundedOctagon(rimShape, HW + rimWidth, HL + rimWidth, CC + 1.4, roundR + 1.8);
+
+  const innerHole = new THREE.Path();
+  traceRoundedOctagon(innerHole, HW - 0.1, HL - 0.1, CC, roundR);
+  rimShape.holes.push(innerHole);
+
+  const rimGeo = trackGeo(new THREE.ShapeGeometry(rimShape, 16));
+  const rimMesh = new THREE.Mesh(rimGeo, outerRimMat);
+  rimMesh.rotation.x = -Math.PI / 2;
+  rimMesh.position.y = 0.08;
+  group.add(rimMesh);
 
   // === CURVED LOWER WALL RAMPS & HEX GLASS ARENA CAGE ===
   const isWinter = arenaId === 'winter';
@@ -137,35 +203,44 @@ export function buildArena(arenaId: ArenaId, maxAniso: number, isSoftwareGl: boo
     new THREE.MeshBasicMaterial({ color: arena.accentOrange })
   );
 
-  // Side walls (X = ±HALF_W)
+  // Side walls (X = ±HALF_W, straight segment between the two 45-degree chamfered corners)
+  const straightSideLen = (FIELD.HALF_L - FIELD.CORNER_CUT) * 2;
   for (const side of [-1, 1]) {
     const xPos = side * FIELD.HALF_W;
     // Solid lower bumper
     const base = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(1.4, 2.2, FIELD.HALF_L * 2 + 1)),
+      trackGeo(new THREE.BoxGeometry(1.5, 2.2, straightSideLen + 0.6)),
       winterCheckerMat || wallBaseMat
     );
-    base.position.set(xPos + side * 0.7, 1.1, 0);
+    base.position.set(xPos + side * 0.75, 1.1, 0);
     group.add(base);
+
+    // Bright silver outer top rail matching reference blueprint
+    const topRail = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(2.1, 0.5, straightSideLen + 0.8)),
+      outerRimMat
+    );
+    topRail.position.set(xPos + side * 1.1, 2.35, 0);
+    group.add(topRail);
 
     // Curved LED trim ribbon split blue (south/+Z) and orange (north/-Z)
     const trimO = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(0.25, 0.35, FIELD.HALF_L)),
+      trackGeo(new THREE.BoxGeometry(0.25, 0.35, straightSideLen * 0.5)),
       orangeTrimMat
     );
-    trimO.position.set(xPos - side * 0.04, 2.25, -FIELD.HALF_L / 2);
+    trimO.position.set(xPos - side * 0.04, 2.25, -straightSideLen * 0.25);
     group.add(trimO);
 
     const trimB = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(0.25, 0.35, FIELD.HALF_L)),
+      trackGeo(new THREE.BoxGeometry(0.25, 0.35, straightSideLen * 0.5)),
       blueTrimMat
     );
-    trimB.position.set(xPos - side * 0.04, 2.25, FIELD.HALF_L / 2);
+    trimB.position.set(xPos - side * 0.04, 2.25, straightSideLen * 0.25);
     group.add(trimB);
 
     // Translucent hex wall cage
     const glass = new THREE.Mesh(
-      trackGeo(new THREE.PlaneGeometry(FIELD.HALF_L * 2, FIELD.HEIGHT)),
+      trackGeo(new THREE.PlaneGeometry(straightSideLen, FIELD.HEIGHT)),
       glassWallMat
     );
     glass.position.set(xPos, FIELD.HEIGHT / 2 + 1.2, 0);
@@ -173,15 +248,16 @@ export function buildArena(arenaId: ArenaId, maxAniso: number, isSoftwareGl: boo
     group.add(glass);
 
     // Vertical structural steel ribs
-    for (let z = -FIELD.HALF_L; z <= FIELD.HALF_L; z += 11.5) {
-      const rib = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.7, FIELD.HEIGHT + 1, 0.65)), wallBaseMat);
+    const halfSide = straightSideLen * 0.5;
+    for (let z = -halfSide; z <= halfSide + 0.1; z += halfSide / 3) {
+      const rib = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.75, FIELD.HEIGHT + 1, 0.7)), wallBaseMat);
       rib.position.set(xPos + side * 0.45, FIELD.HEIGHT / 2 + 0.5, z);
       group.add(rib);
     }
 
     // Bevel lower curb ramp visual
     const ramp = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(2.4, 0.4, FIELD.HALF_L * 2)),
+      trackGeo(new THREE.BoxGeometry(2.4, 0.4, straightSideLen)),
       wallBaseMat
     );
     ramp.position.set(xPos - side * 0.65, 0.55, 0);
@@ -189,20 +265,28 @@ export function buildArena(arenaId: ArenaId, maxAniso: number, isSoftwareGl: boo
     group.add(ramp);
   }
 
-  // End walls with goal openings (Orange = -Z, Blue = +Z)
+  // End walls with goal openings (Orange = -Z, Blue = +Z, trimmed cleanly to octagonal corners)
   const buildGoalEndWall = (zSign: -1 | 1) => {
     const zPos = zSign * FIELD.HALF_L;
     const trimMat = zSign === -1 ? orangeTrimMat : blueTrimMat;
-    const sideSpan = FIELD.HALF_W - FIELD.GOAL_HALF_W;
+    const endHalfSpan = FIELD.HALF_W - FIELD.CORNER_CUT;
+    const sideSpan = endHalfSpan - FIELD.GOAL_HALF_W;
 
     // Left & right end wall lower blocks
     for (const xSign of [-1, 1]) {
       const block = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(sideSpan + 1, FIELD.GOAL_HEIGHT, 1.6)),
+        trackGeo(new THREE.BoxGeometry(sideSpan + 0.8, FIELD.GOAL_HEIGHT, 1.6)),
         wallBaseMat
       );
       block.position.set(xSign * (FIELD.GOAL_HALF_W + sideSpan / 2), FIELD.GOAL_HEIGHT / 2, zPos + zSign * 0.8);
       group.add(block);
+
+      const topRail = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(sideSpan + 0.9, 0.5, 2.2)),
+        outerRimMat
+      );
+      topRail.position.set(xSign * (FIELD.GOAL_HALF_W + sideSpan / 2), 2.35, zPos + zSign * 1.1);
+      group.add(topRail);
 
       const led = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(sideSpan, 0.35, 0.25)), trimMat);
       led.position.set(xSign * (FIELD.GOAL_HALF_W + sideSpan / 2), 2.25, zPos - zSign * 0.04);
@@ -211,7 +295,7 @@ export function buildArena(arenaId: ArenaId, maxAniso: number, isSoftwareGl: boo
 
     // Upper header lintel above goal
     const header = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(FIELD.HALF_W * 2 + 2, 1.5, 1.6)),
+      trackGeo(new THREE.BoxGeometry(endHalfSpan * 2 + 1.4, 1.5, 1.6)),
       wallBaseMat
     );
     header.position.set(0, FIELD.GOAL_HEIGHT + 0.75, zPos + zSign * 0.8);
@@ -221,16 +305,30 @@ export function buildArena(arenaId: ArenaId, maxAniso: number, isSoftwareGl: boo
     headerLed.position.set(0, FIELD.GOAL_HEIGHT + 0.1, zPos - zSign * 0.05);
     group.add(headerLed);
 
-    // Goal frame posts
+    // Goal frame posts & crisp white outer goal surround matching reference photo
     for (const xSign of [-1, 1]) {
       const post = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.65, FIELD.GOAL_HEIGHT + 0.4, 0.65)), trimMat);
       post.position.set(xSign * (FIELD.GOAL_HALF_W + 0.2), FIELD.GOAL_HEIGHT / 2, zPos - zSign * 0.1);
       group.add(post);
+
+      const outerSideArch = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(1.1, FIELD.GOAL_HEIGHT + 1.2, FIELD.GOAL_DEPTH + 1.4)),
+        outerRimMat
+      );
+      outerSideArch.position.set(xSign * (FIELD.GOAL_HALF_W + 0.75), (FIELD.GOAL_HEIGHT + 0.6) / 2, zPos + zSign * (FIELD.GOAL_DEPTH / 2));
+      group.add(outerSideArch);
     }
+
+    const outerBackArch = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(FIELD.GOAL_HALF_W * 2 + 2.6, 0.8, 1.4)),
+      outerRimMat
+    );
+    outerBackArch.position.set(0, FIELD.GOAL_HEIGHT + 0.8, zPos + zSign * (FIELD.GOAL_DEPTH + 0.5));
+    group.add(outerBackArch);
 
     // Upper hex glass end wall
     const topGlass = new THREE.Mesh(
-      trackGeo(new THREE.PlaneGeometry(FIELD.HALF_W * 2, FIELD.HEIGHT - FIELD.GOAL_HEIGHT)),
+      trackGeo(new THREE.PlaneGeometry(endHalfSpan * 2, FIELD.HEIGHT - FIELD.GOAL_HEIGHT)),
       glassWallMat
     );
     topGlass.position.set(0, FIELD.GOAL_HEIGHT + (FIELD.HEIGHT - FIELD.GOAL_HEIGHT) / 2, zPos);
@@ -301,17 +399,92 @@ export function buildArena(arenaId: ArenaId, maxAniso: number, isSoftwareGl: boo
   const orangeGoalGlow = buildGoalEndWall(-1);
   const blueGoalGlow = buildGoalEndWall(1);
 
-  // Diagonal corner gussets for smooth corner visuals
+  // === 45-DEGREE CHAMFERED CORNER WALLS, WHITE RAILS, CURB RAMPS & HEX GLASS ===
+  const diagLen = FIELD.CORNER_CUT * Math.SQRT2;
   for (const xSign of [-1, 1]) {
     for (const zSign of [-1, 1]) {
-      const corner = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(8.5, 4.2, 1.2)),
+      const cx = xSign * (FIELD.HALF_W - FIELD.CORNER_CUT * 0.5);
+      const cz = zSign * (FIELD.HALF_L - FIELD.CORNER_CUT * 0.5);
+      const rotY = Math.atan2(-xSign, -zSign);
+      const trimMat = zSign === -1 ? orangeTrimMat : blueTrimMat;
+
+      const cornerGroup = new THREE.Group();
+      cornerGroup.position.set(cx, 0, cz);
+      cornerGroup.rotation.y = rotY;
+
+      // Solid chamfered bumper wall
+      const wall = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(diagLen + 1.4, 2.4, 1.6)),
+        winterCheckerMat || wallBaseMat
+      );
+      wall.position.set(0, 1.2, -0.8);
+      cornerGroup.add(wall);
+
+      // Crisp bright white top rail connecting straight walls seamlessly
+      const rail = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(diagLen + 2.2, 0.52, 2.2)),
+        outerRimMat
+      );
+      rail.position.set(0, 2.45, -1.05);
+      cornerGroup.add(rail);
+
+      // Team-colored LED strip along corner base
+      const led = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(diagLen + 0.6, 0.35, 0.25)),
+        trimMat
+      );
+      led.position.set(0, 2.25, 0.04);
+      cornerGroup.add(led);
+
+      // Lower sloped ramp inside the corner
+      const cRamp = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(diagLen + 0.4, 0.4, 2.4)),
         wallBaseMat
       );
-      corner.position.set(xSign * (FIELD.HALF_W - 2.6), 2.1, zSign * (FIELD.HALF_L - 2.6));
-      corner.rotation.y = (xSign * zSign === 1 ? -1 : 1) * (Math.PI / 4);
-      group.add(corner);
+      cRamp.position.set(0, 0.55, 0.65);
+      cRamp.rotation.x = 0.68;
+      cornerGroup.add(cRamp);
+
+      // Corner structural ribs
+      for (const sideR of [-1, 0, 1]) {
+        const rib = new THREE.Mesh(
+          trackGeo(new THREE.BoxGeometry(0.7, FIELD.HEIGHT + 1, 0.7)),
+          wallBaseMat
+        );
+        rib.position.set(sideR * (diagLen * 0.46), FIELD.HEIGHT / 2 + 0.5, -0.45);
+        cornerGroup.add(rib);
+      }
+
+      // Translucent hex glass corner cage
+      const cGlass = new THREE.Mesh(
+        trackGeo(new THREE.PlaneGeometry(diagLen + 0.2, FIELD.HEIGHT)),
+        glassWallMat
+      );
+      cGlass.position.set(0, FIELD.HEIGHT / 2 + 1.2, 0);
+      cornerGroup.add(cGlass);
+
+      group.add(cornerGroup);
     }
+  }
+
+  // Smooth vertical white rounded corner joint cylinders at all 8 octagonal vertices (no boxy seams!)
+  const jointGeo = trackGeo(new THREE.CylinderGeometry(1.5, 1.5, 2.55, 14));
+  const jointPositions: [number, number][] = [
+    [-HW + CC, -HL],
+    [HW - CC, -HL],
+    [HW, -HL + CC],
+    [HW, HL - CC],
+    [HW - CC, HL],
+    [-HW + CC, HL],
+    [-HW, HL - CC],
+    [-HW, -HL + CC],
+  ];
+  for (const [jx, jz] of jointPositions) {
+    const joint = new THREE.Mesh(jointGeo, outerRimMat);
+    const sx = Math.sign(jx) || 1;
+    const sz = Math.sign(jz) || 1;
+    joint.position.set(jx + sx * 0.65, 1.28, jz + sz * 0.65);
+    group.add(joint);
   }
 
   // === STADIUM GRANDSTANDS & INSTANCED CROWD ===
@@ -395,23 +568,35 @@ export function buildArena(arenaId: ArenaId, maxAniso: number, isSoftwareGl: boo
     group.add(bank);
   }
 
-  // === BOOST PADS (6 Full 100% Orbs + 16 Small Pads) ===
+  // === BOOST PADS (Exact Rocket League Layout scaled cleanly to 96 x 120 arena: 6 Full Orbs + 28 Small Pads) ===
   const boostPads: BoostPadVisual[] = [];
-  const fullCoords = [
-    [-FIELD.HALF_W + 4.5, -FIELD.HALF_L + 10],
-    [FIELD.HALF_W - 4.5, -FIELD.HALF_L + 10],
-    [-FIELD.HALF_W + 4.5, 0],
-    [FIELD.HALF_W - 4.5, 0],
-    [-FIELD.HALF_W + 4.5, FIELD.HALF_L - 10],
-    [FIELD.HALF_W - 4.5, FIELD.HALF_L - 10],
+  const fullCoords: [number, number][] = [
+    // 4 Corner Big Boost Orbs tucked inside each chamfered corner
+    [-FIELD.HALF_W + 10.5, -FIELD.HALF_L + 10.5],
+    [FIELD.HALF_W - 10.5, -FIELD.HALF_L + 10.5],
+    [-FIELD.HALF_W + 10.5, FIELD.HALF_L - 10.5],
+    [FIELD.HALF_W - 10.5, FIELD.HALF_L - 10.5],
+    // 2 Midfield Big Boost Orbs
+    [-FIELD.HALF_W + 3.8, 0],
+    [FIELD.HALF_W - 3.8, 0],
   ];
-  const smallCoords = [
-    [0, -28], [-12, -26], [12, -26],
-    [0, -14], [-15, -14], [15, -14],
-    [-12, 0], [12, 0],
-    [0, 14], [-15, 14], [15, 14],
-    [0, 28], [-12, 26], [12, 26],
-    [0, -37], [0, 37],
+  const smallCoords: [number, number][] = [
+    // Orange (-Z) Goal-mouth & back box pads
+    [-6.0, -50], [6.0, -50],
+    [-21, -43], [0, -43], [21, -43],
+    // Orange (-Z) diagonal lane pads
+    [-31, -30], [-16.5, -30], [16.5, -30], [31, -30],
+    // Orange (-Z) midfield approach pads
+    [-24, -15], [0, -17], [24, -15],
+    // Midfield center line pads
+    [-23, 0], [-13.5, 0], [13.5, 0], [23, 0],
+    // Blue (+Z) midfield approach pads
+    [-24, 15], [0, 17], [24, 15],
+    // Blue (+Z) diagonal lane pads
+    [-31, 30], [-16.5, 30], [16.5, 30], [31, 30],
+    // Blue (+Z) Goal-mouth & back box pads
+    [-21, 43], [0, 43], [21, 43],
+    [-6.0, 50], [6.0, 50],
   ];
 
   const padBaseMat = trackMat(new THREE.MeshStandardMaterial({ color: '#283548', metalness: 0.7, roughness: 0.35 }));
@@ -478,7 +663,7 @@ export function buildArena(arenaId: ArenaId, maxAniso: number, isSoftwareGl: boo
     const pylonMat = trackMat(new THREE.MeshStandardMaterial({ color: '#24344d', metalness: 0.7, roughness: 0.35 }));
     const pylonCapMat = trackMat(new THREE.MeshBasicMaterial({ color: '#dbeafe' }));
     const pylonCoords = [
-      [-26, -34], [26, -34], [-34, -12], [34, -12], [-34, 14], [34, 14], [-22, -48], [22, -48],
+      [-34, -46], [34, -46], [-44, -16], [44, -16], [-44, 18], [44, 18], [-28, -62], [28, -62],
     ];
     for (const [px, pz] of pylonCoords) {
       const pole = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.55, 0.7, 12, 10)), pylonMat);
@@ -496,17 +681,17 @@ export function buildArena(arenaId: ArenaId, maxAniso: number, isSoftwareGl: boo
     const ledWhiteMat = trackMat(new THREE.MeshBasicMaterial({ color: '#f0f9ff' }));
     for (const side of [-1, 1]) {
       for (let i = 0; i < 16; i++) {
-        const z = -42 + i * 5.6;
-        const arcY = 14.5 + Math.sin((i / 15) * Math.PI) * 5.2;
+        const z = -54 + i * 7.2;
+        const arcY = 16.5 + Math.sin((i / 15) * Math.PI) * 5.8;
         const bulb = new THREE.Mesh(ledGeo, i % 2 === 0 ? ledWhiteMat : ledBlueMat);
-        bulb.position.set(side * (FIELD.HALF_W + 2.5), arcY, z);
+        bulb.position.set(side * (FIELD.HALF_W + 2.8), arcY, z);
         group.add(bulb);
       }
     }
     for (let i = 0; i < 12; i++) {
-      const x = -26 + i * 4.7;
+      const x = -34 + i * 6.2;
       const bulb = new THREE.Mesh(ledGeo, i % 2 === 0 ? ledWhiteMat : ledBlueMat);
-      bulb.position.set(x, 15.5 + Math.sin((i / 11) * Math.PI) * 4.5, -FIELD.HALF_L - 2.2);
+      bulb.position.set(x, 17.5 + Math.sin((i / 11) * Math.PI) * 5.0, -FIELD.HALF_L - 2.6);
       group.add(bulb);
     }
 
